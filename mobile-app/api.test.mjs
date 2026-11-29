@@ -13,7 +13,20 @@ test('builds API URLs from a LAN base URL and rejects missing or loopback URLs',
   )
   assert.throws(
     () => getApiUrl('/public/queue', 'http://localhost:4000/api/v1'),
-    /not localhost/,
+    /cannot use localhost/,
+  )
+})
+
+test('accepts a public HTTPS API base and requires HTTPS for production builds', () => {
+  const publicBaseUrl = 'https://api.example.com/api/v1'
+  assert.equal(
+    getApiUrl('/public/queue', publicBaseUrl, { production: true }),
+    `${publicBaseUrl}/public/queue`,
+  )
+  assert.equal(getApiOrigin(publicBaseUrl), 'https://api.example.com')
+  assert.throws(
+    () => getApiUrl('/public/queue', 'http://api.example.com/api/v1', { production: true }),
+    /must use HTTPS/,
   )
 })
 

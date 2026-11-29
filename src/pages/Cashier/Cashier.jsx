@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { io } from 'socket.io-client'
 import { useAuth } from '../../hooks/useAuth'
+import { getBackendOrigin } from '../../services/api'
 import './Cashier.css'
 
 const navigationItems = [
@@ -232,9 +234,24 @@ function CashierDashboard() {
     refresh()
     const poller = window.setInterval(() => refresh(false), 15000)
     const clock = window.setInterval(() => setNow(new Date()), 30000)
+    const socket = io(getBackendOrigin())
+    const refreshLiveQueue = () => void refresh(false)
+
+    socket.on('connect', refreshLiveQueue)
+    for (const event of [
+      'ticket:issued',
+      'ticket:called',
+      'ticket:completed',
+      'ticket:skipped',
+      'window:updated',
+    ]) {
+      socket.on(event, refreshLiveQueue)
+    }
+
     return () => {
       window.clearInterval(poller)
       window.clearInterval(clock)
+      socket.disconnect()
     }
   }, [refresh])
 
@@ -581,7 +598,7 @@ function CashierDashboard() {
                             onClick={() => runTicketAction('/cashier/current/complete', 'Completed')}
                             disabled={pending || !currentTicketIsToday}
                           >
-                            <Icon name="check" size={18} /> Complete
+                            <Icon name="check" size={18} /> Done
                           </button>
                           <button
                             className="cashier-button cashier-button--skip"
@@ -589,7 +606,7 @@ function CashierDashboard() {
                             onClick={() => runTicketAction('/cashier/current/skip', 'Skipped')}
                             disabled={pending || !currentTicketIsToday}
                           >
-                            Skip ticket
+                            Skip
                           </button>
                         </div>
                       )}

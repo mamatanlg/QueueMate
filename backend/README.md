@@ -25,6 +25,8 @@ Set `DATABASE_URL` to the Supabase PostgreSQL connection string before checking 
 
 `CLIENT_ORIGINS` is a comma-separated allowlist of browser origins; configured values are trimmed and matched exactly. In development, its values are added to the defaults for `localhost` and `127.0.0.1` on ports 3000, 3002, 5173, 5174, and 5176. Add the exact LAN origins used by local web clients when testing on other devices. Outside development, only configured origins are allowed. Requests without an Origin header, such as native mobile requests, are allowed by CORS; CORS is not authentication.
 
+Production origins must be exact HTTPS origins (no path or trailing slash). Set `TRUST_PROXY_HOPS` to the verified number of hosting proxies; the Render blueprint sets it to `1` for Render ingress. Do not use Express `trust proxy: true` or trust client-supplied forwarding headers. Keep the Render backend to one instance until Socket.IO events are shared across instances.
+
 ### Database setup
 
 For a fresh database, apply these migrations in order from the repository root:
@@ -104,6 +106,8 @@ Health endpoints:
 - `GET /api/v1/health/database` — executes `SELECT 1`; returns `503` if the database is unconfigured or unavailable.
 
 The root Vite PC application proxies `/api/v1` and `/socket.io` to `http://localhost:4000` in development. Start this backend separately with `npm run dev` from `backend/`. For a deployed frontend, set `VITE_API_BASE_URL` to the backend's public API base URL, ending in `/api/v1`, and allow the frontend origin in the backend's `CLIENT_ORIGINS`.
+
+The Render blueprint deploys only this modern backend (`rootDir: backend`, `npm ci`, `npm start`) using Node `24.22.1`, a paid always-on plan, and `/api/v1/health/database`. It cannot start the legacy root `server/index.js`; never deploy or expose that server. See the repository's [deployment guide](../DEPLOYMENT.md) for static frontend builds and SPA routing, production environment variables, Supabase connection requirements, Expo Android/EAS preparation, security precautions, and manual provider setup.
 
 To provision the separate System Admin after applying migration 004, set `SYSTEM_ADMIN_PROVISION_TARGET` to the same approved target identifier and run:
 

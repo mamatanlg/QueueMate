@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { io } from 'socket.io-client'
-import { apiRequest } from '../../services/api'
+import { apiRequest, getBackendOrigin } from '../../services/api'
 import { QUEUE_ENTRY_QR_PAYLOAD } from '../../../mobile-app/queue-entry-qr.mjs'
 import { displayAdvertisement } from './displayMockData'
 import './PublicDisplay.css'
@@ -14,8 +14,6 @@ const queueEvents = [
   'window:updated',
   'notification:created',
 ]
-
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 function formatClock(date) {
   return date.toLocaleTimeString('en-US', {
@@ -86,8 +84,7 @@ function PublicDisplay() {
     refreshQueueRef.current = refreshQueue
     void refreshQueue()
 
-    const socketOrigin = new URL(apiBaseUrl, window.location.origin).origin
-    const socket = io(socketOrigin)
+    const socket = io(getBackendOrigin())
     const handleConnect = () => {
       setSocketConnected(true)
       void refreshQueue()

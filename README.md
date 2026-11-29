@@ -12,24 +12,22 @@ For the Business Office of San Isidro College, Malaybalay City, Bukidnon.
 
 ## Target architecture
 
-QueueMate has three client applications, one backend, and one shared PostgreSQL database. The backend is the source of truth for queue numbering, assignment, status transitions, and notifications; client applications must not implement independent queue logic.
+QueueMate has a Vite/React web app, an Expo Android app, one backend, and one shared PostgreSQL database. The backend is the source of truth for queue numbering, assignment, status transitions, and notifications; client applications must not implement independent queue logic.
 
 ```text
-Cashier web (Next.js) ─┐
-Public TV (Next.js) ───┼── HTTPS / Socket.IO ── Node.js + Express backend ── PostgreSQL
-Mobile app (Expo) ─────┘
+Vite/React web routes ──┐
+Expo Android app ────────┼── HTTPS / Socket.IO ── Node.js + Express backend ── PostgreSQL
+Public display ─────────┘
 ```
 
 | Component | Planned technology | Responsibility |
 |-----------|--------------------|----------------|
-| `cashier-web/` | Next.js, JavaScript | Authenticated cashier interface; operates only the cashier's assigned window |
-| `public-display/` | Next.js, JavaScript | Public TV display for all four windows, latest issued number, and QR code |
-| `mobile-app/` | Expo / React Native, JavaScript | QR scanning, transaction selection, ticket display, queue tracking, sound and vibration alerts |
+| `src/` | Vite, React, JavaScript | Authenticated cashier/admin interfaces and public display |
+| `mobile-app/` | Expo / React Native, JavaScript | QR scanning, ticket entry/tracking, push and in-app alerts |
 | `backend/` | Node.js, Express, Socket.IO | Authentication, queue rules, API, and real-time updates |
 | `database/` | PostgreSQL schema and migrations | Persistent shared queue and application data |
-| `docs/` | Project documentation | Architecture and implementation notes |
 
-The current authenticated cashier/admin frontend and public display are routes in the root Vite/React application (`src/`). The authenticated API is the separate Express/PostgreSQL backend in `backend/`. The `cashier-web/` and `public-display/` directories are placeholders, not separate deployable frontends. The root `server/` directory is a legacy application and is not the authenticated API.
+The authenticated cashier/admin frontend and public display are routes in the root Vite/React application (`src/`). The authenticated API is the separate Express/PostgreSQL backend in `backend/`. The root `server/` directory is a legacy application and is not the authenticated API; never deploy or expose it.
 
 ## Current local development
 
@@ -50,7 +48,7 @@ The backend listens on port `4000` by default. It requires `DATABASE_URL` and `S
 npm run dev
 ```
 
-This starts Vite only. Vite normally reports `Local: http://localhost:5173/`; open the exact `Local` URL it prints if the port is busy and Vite selects another one. The cashier, admin, display, and student web routes are under this frontend. In development, `vite.config.js` proxies `/api/v1` and `/socket.io` to `http://localhost:4000`. Backend development CORS already allows the default localhost Vite origin.
+This starts Vite only. Vite normally reports `Local: http://localhost:5173/`; open the exact `Local` URL it prints if the port is busy and Vite selects another one. The cashier, admin, display, and demo `/mobile` routes are under this frontend; the live student client is the Expo app. In development, `vite.config.js` proxies `/api/v1` and `/socket.io` to `http://localhost:4000`. Backend development CORS already allows the default localhost Vite origin.
 
 For a separately hosted production frontend, set the build-time variable `VITE_API_BASE_URL` to the backend API base URL ending in `/api/v1`. Set `CLIENT_ORIGINS` on the backend to the frontend's exact browser origin.
 
@@ -67,13 +65,11 @@ npm start
 
 The mobile app uses the public `POST /api/v1/public/tickets`, `GET /api/v1/public/tickets/:ticketId`, and `GET /api/v1/public/queue` routes. Ticket credentials are stored in the platform's secure storage so a notification tap can restore that ticket; no backend credentials or secrets are included in the app.
 
-Remote push alerts additionally require the backend migration `005_ticket_push_notifications.sql`, a backend-only `EXPO_PUSH_TOKEN_ENCRYPTION_KEY`, and Android FCM credentials configured for an EAS project. Set the non-secret `EXPO_PUBLIC_EAS_PROJECT_ID` in `mobile-app/.env` when available. Build and install a custom development/production app to test remote push; Android Expo Go does not support remote push. The app will continue live in-app monitoring and show an explicit notice if background push cannot be configured.
+Remote push alerts additionally require the backend migration `005_ticket_push_notifications.sql`, a backend-only `EXPO_PUSH_TOKEN_ENCRYPTION_KEY`, and Android FCM credentials configured for an EAS project. Set the non-secret `EXPO_PUBLIC_EAS_PROJECT_ID` in `mobile-app/.env` when available. Build and install a custom development/production app to test remote push; Android Expo Go does not support remote push. The app will continue live in-app monitoring and show an explicit notice if background push cannot be configured. Production builds must use the public HTTPS API URL.
 
 ## Backend deployment configuration
 
-`render.yaml` configures the authenticated backend from the `backend/` directory. Render requires `DATABASE_URL`, `SESSION_SECRET`, and `CLIENT_ORIGINS`; `NODE_ENV` is set to production and Render supplies `PORT`. The health check uses the existing `/api/v1/health/database` route, which returns success only when the database connection check succeeds.
-
-This Render service deploys the backend only; it does not deploy the Vite frontend. Host the frontend separately and configure its `VITE_API_BASE_URL` as described above. Set environment variable values in the hosting provider's environment settings; do not put secrets in this README or commit them.
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for the production build, Render service configuration, required environment variables, Supabase connection requirements, Expo/EAS setup, security precautions, and manual dashboard steps. The Render blueprint deploys only `backend/`; it does not deploy the Vite frontend and cannot start the legacy root server.
 
 ### Queue rules the backend must enforce
 
