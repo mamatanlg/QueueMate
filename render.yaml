@@ -2,7 +2,7 @@ services:
   - type: web
     name: queue-system
     runtime: node
-    plan: starter
+    plan: free
     rootDir: backend
     buildCommand: npm ci
     startCommand: npm start

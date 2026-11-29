@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createCipheriv, createHash } from 'node:crypto'
 import test from 'node:test'
 import {
   buildExpoPushMessage,
@@ -13,6 +13,20 @@ import {
 const encryptionKey = Buffer.alloc(32, 7).toString('base64')
 const expoPushToken = 'ExponentPushToken[abc123_XYZ]'
 const ticketAccessToken = 'a'.repeat(43)
+
+function encryptExpoPushTokenForTest(token) {
+  const iv = Buffer.alloc(12, 3)
+  const cipher = createCipheriv('aes-256-gcm', Buffer.alloc(32, 7), iv)
+  const ciphertext = Buffer.concat([
+    cipher.update(token, 'utf8'),
+    cipher.final(),
+  ])
+  return {
+    expo_push_token_ciphertext: ciphertext.toString('base64'),
+    expo_push_token_iv: iv.toString('base64'),
+    expo_push_token_auth_tag: cipher.getAuthTag().toString('base64'),
+  }
+}
 
 function createDatabase({ transactionQuery, query }) {
   const calls = []
@@ -35,24 +49,45 @@ function createDatabase({ transactionQuery, query }) {
   }
 }
 
-test('push tokens are validated and called messages contain only the ticket ID', () => {
+test('push tokens are validated and called message data is safe and complete', () => {
   assert.equal(isExpoPushToken(expoPushToken), true)
   assert.equal(isExpoPushToken('not-a-push-token'), false)
 
   const message = buildExpoPushMessage({
     ticketId: 'ticket-1',
     alertType: 'called',
+    ticketNumber: '001',
     windowNumber: 2,
   }, expoPushToken)
 
   assert.equal(message.to, expoPushToken)
+  assert.equal(message.body, 'Ticket 001 is now being called. Please proceed to Window 2.')
   assert.equal(message.channelId, 'queuemate-called-v1')
   assert.equal(message.sound, 'called.wav')
   assert.deepEqual(message.data, {
     ticketId: 'ticket-1',
     eventType: 'called',
+    ticketNumber: '001',
+    windowNumber: 2,
   })
   assert.equal(JSON.stringify(message).includes(ticketAccessToken), false)
+})
+
+test('near-turn push messages identify the ticket and tell the student to get ready', () => {
+  const message = buildExpoPushMessage({
+    ticketId: 'ticket-5',
+    alertType: 'near_turn',
+    ticketNumber: '005',
+  }, expoPushToken)
+
+  assert.equal(message.body, 'Ticket 005 is approaching. Please get ready.')
+  assert.equal(message.channelId, 'queuemate-near-turn-v1')
+  assert.equal(message.sound, 'near-turn.wav')
+  assert.deepEqual(message.data, {
+    ticketId: 'ticket-5',
+    eventType: 'near_turn',
+    ticketNumber: '005',
+  })
 })
 
 test('registration authenticates the ticket and dispatches its encrypted token to Expo', async () => {
@@ -170,10 +205,13 @@ test('registration authenticates the ticket and dispatches its encrypted token t
   const message = JSON.parse(expoRequest.options.body)[0]
   assert.equal(expoRequest.url, 'https://exp.host/--/api/v2/push/send')
   assert.equal(message.to, expoPushToken)
+  assert.equal(message.body, 'Ticket 001 is now being called. Please proceed to Window 2.')
   assert.equal(message.channelId, 'queuemate-called-v1')
   assert.deepEqual(message.data, {
     ticketId: 'ticket-1',
     eventType: 'called',
+    ticketNumber: '001',
+    windowNumber: 2,
   })
   assert.equal(JSON.stringify(message).includes(ticketAccessToken), false)
   assert.equal(
@@ -182,46 +220,137 @@ test('registration authenticates the ticket and dispatches its encrypted token t
   )
 })
 
-test('terminal tickets are not sent push alerts', async () => {
-  let fetchCalled = false
-  let markedFailed = false
+test('repeated dispatch does not send the same ticket event twice', async () => {
+  let notificationStatus = 'pending'
+  let deliveryStatus = 'missing'
+  let expoSendCount = 0
+  const encryptedToken = encryptExpoPushTokenForTest(expoPushToken)
   const database = createDatabase({
     transactionQuery(sql) {
       if (sql.includes('SELECT n.id, n.ticket_id')) {
+        return notificationStatus === 'pending'
+          ? {
+            rows: [{
+              id: 'notification-1',
+              ticket_id: 'ticket-1',
+              alert_type: 'called',
+              queue_number: 1,
+              ticketNumber: '001',
+              status: 'serving',
+              window_number: 2,
+            }],
+          }
+          : { rows: [] }
+      }
+      if (sql.includes("SET delivery_status = 'pending'")) return { rows: [] }
+      if (sql.includes('FROM ticket_push_subscriptions')) {
+        return { rows: [{ id: 'subscription-1' }] }
+      }
+      if (sql.includes('INSERT INTO notification_push_deliveries')) {
+        if (deliveryStatus === 'missing') deliveryStatus = 'pending'
+        return { rows: [] }
+      }
+      if (sql.includes('WITH claimable AS')) {
+        if (deliveryStatus !== 'pending') return { rows: [] }
+        deliveryStatus = 'sending'
+        return { rows: [{ id: 'delivery-1' }] }
+      }
+      if (sql.includes('SELECT delivery.id, subscription.id')) {
         return {
           rows: [{
-            id: 'notification-1',
-            ticket_id: 'ticket-1',
-            alert_type: 'called',
-            queue_number: 1,
-            status: 'completed',
-            window_number: 2,
+            id: 'delivery-1',
+            subscription_id: 'subscription-1',
+            expo_push_token_hash: createHash('sha256').update(expoPushToken).digest('hex'),
+            ...encryptedToken,
           }],
         }
       }
-      if (sql.includes('UPDATE notifications')) {
-        markedFailed = true
-        return { rows: [] }
-      }
       throw new Error(`Unexpected transaction query: ${sql}`)
     },
-    query() {
-      throw new Error('No direct query expected for an ineligible ticket')
+    query(sql) {
+      if (sql.includes("SET delivery_status = 'accepted'")) {
+        deliveryStatus = 'accepted'
+        return { rows: [] }
+      }
+      if (sql.includes('UPDATE notifications')) {
+        notificationStatus = 'sent'
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected direct query: ${sql}`)
     },
   })
+  const fetchImpl = async () => {
+    expoSendCount += 1
+    return {
+      ok: true,
+      async json() {
+        return { data: [{ status: 'ok', id: 'expo-ticket-1' }] }
+      },
+    }
+  }
 
   await dispatchExpoPushNotification({
     database,
     notificationId: 'notification-1',
     tokenEncryptionKey: encryptionKey,
-    fetchImpl: async () => {
-      fetchCalled = true
-      throw new Error('Unexpected Expo request')
-    },
+    fetchImpl,
+    logger: { warn() {}, error() {} },
+  })
+  await dispatchExpoPushNotification({
+    database,
+    notificationId: 'notification-1',
+    tokenEncryptionKey: encryptionKey,
+    fetchImpl,
+    logger: { warn() {}, error() {} },
   })
 
-  assert.equal(fetchCalled, false)
-  assert.equal(markedFailed, true)
+  assert.equal(expoSendCount, 1)
+  assert.equal(deliveryStatus, 'accepted')
+  assert.equal(notificationStatus, 'sent')
+})
+
+test('terminal tickets are not sent push alerts', async () => {
+  for (const status of ['completed', 'skipped', 'expired']) {
+    let fetchCalled = false
+    let markedFailed = false
+    const database = createDatabase({
+      transactionQuery(sql) {
+        if (sql.includes('SELECT n.id, n.ticket_id')) {
+          return {
+            rows: [{
+              id: 'notification-1',
+              ticket_id: 'ticket-1',
+              alert_type: 'called',
+              queue_number: 1,
+              status,
+              window_number: 2,
+            }],
+          }
+        }
+        if (sql.includes('UPDATE notifications')) {
+          markedFailed = true
+          return { rows: [] }
+        }
+        throw new Error(`Unexpected transaction query: ${sql}`)
+      },
+      query() {
+        throw new Error('No direct query expected for an ineligible ticket')
+      },
+    })
+
+    await dispatchExpoPushNotification({
+      database,
+      notificationId: 'notification-1',
+      tokenEncryptionKey: encryptionKey,
+      fetchImpl: async () => {
+        fetchCalled = true
+        throw new Error('Unexpected Expo request')
+      },
+    })
+
+    assert.equal(fetchCalled, false, `${status} tickets must not receive push alerts`)
+    assert.equal(markedFailed, true)
+  }
 })
 
 test('push outbox scans only pending notifications with active ticket registrations', async () => {

@@ -23,7 +23,6 @@ const alertSettings = {
     channelId: 'queuemate-near-turn-v1',
     sound: 'near-turn.wav',
     title: 'QueueMate - Your Turn Is Approaching',
-    body: 'Your turn is approaching. Please get ready.',
   },
   called: {
     channelId: 'queuemate-called-v1',
@@ -41,6 +40,9 @@ export function isExpoPushToken(token) {
 export function buildExpoPushMessage(notification, expoPushToken) {
   const alert = alertSettings[notification.alertType]
   if (!alert) throw new Error('Unsupported QueueMate push notification type')
+  if (!/^\d{3,}$/.test(notification.ticketNumber ?? '')) {
+    throw new Error('Queue notification is missing its ticket number')
+  }
   if (notification.alertType === 'called' && !Number.isInteger(notification.windowNumber)) {
     throw new Error('Called notification is missing its assigned window')
   }
@@ -49,14 +51,18 @@ export function buildExpoPushMessage(notification, expoPushToken) {
     to: expoPushToken,
     title: alert.title,
     body: notification.alertType === 'called'
-      ? `Please proceed to Window ${notification.windowNumber}. Your number is now being served.`
-      : alert.body,
+      ? `Ticket ${notification.ticketNumber} is now being called. Please proceed to Window ${notification.windowNumber}.`
+      : `Ticket ${notification.ticketNumber} is approaching. Please get ready.`,
     sound: alert.sound,
     channelId: alert.channelId,
     priority: 'high',
     data: {
       ticketId: notification.ticketId,
       eventType: notification.alertType,
+      ticketNumber: notification.ticketNumber,
+      ...(notification.alertType === 'called'
+        ? { windowNumber: notification.windowNumber }
+        : {}),
     },
   }
 }
