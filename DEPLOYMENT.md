@@ -60,18 +60,19 @@ Socket.IO connections to WSS.
 
 ### Render Free availability
 
-Render Free is suitable for the initial low-cost deployment, but it is not
-always-on: after 15 minutes without inbound traffic, Render spins the web
-service down. The next HTTP request or new WebSocket connection wakes it; a
-cold start typically takes about a minute. Connected clients may lose real-time
-updates while the service is sleeping or restarting and must reconnect. Users
-may therefore see delayed first loads and queue updates after idle periods.
+Render says Free instances are not for production applications. Treat this
+service as a preview/smoke-test deployment, not a production-ready public
+queue: after 15 minutes without inbound traffic, Render spins it down. The next
+HTTP request or new WebSocket connection wakes it; a cold start typically
+takes about a minute. Connected clients may lose real-time updates while the
+service is sleeping or restarting and must reconnect. Free services also share
+750 instance-hours per workspace per month and can be suspended when that
+allowance is exhausted. Upgrade to an always-on paid service before relying on
+the queue for live operations. See [Render's Free instance limitations](https://render.com/docs/free#free-web-services)
+for current limits.
 
 The backend persists queue state in Supabase, not on the Render filesystem, so
-the free instance's ephemeral disk is not the queue database. Upgrade to a paid
-always-on plan when these idle-period delays are unacceptable. See
-[Render's Free instance limitations](https://render.com/docs/free#free-web-services)
-for current limits.
+the free instance's ephemeral disk is not the queue database.
 
 Set these values in Render's environment settings. The blueprint marks
 credentials as unsynchronized so no secret values are committed:
@@ -113,11 +114,18 @@ clients connected to different instances with inconsistent real-time updates.
 ## Supabase database
 
 The modern backend uses `DATABASE_URL` with PostgreSQL TLS certificate
-verification. Use a connection string supported by the selected Render region;
-consider Supavisor's session pooler where direct connections are unavailable or
-connection limits require pooling. Do not put database credentials in the
-frontend, mobile app, or source control. The modern backend does not need
+verification. For Render Free, use the Supabase shared **session pooler**
+connection string (port `5432`) when the Render network cannot reach the
+project's direct endpoint over IPv6. Copy the full string from Supabase's
+Connect panel; the backend enforces its bundled Supabase CA even if the URL
+contains TLS query parameters. Do not put database credentials in the frontend,
+mobile app, or source control. The modern backend does not need
 `SUPABASE_ANON_KEY` or `SUPABASE_SERVICE_KEY`.
+
+Supabase Free projects pause after one week of inactivity and do not include
+the Pro plan's daily backups. Check the project's plan before public use; a
+paused database makes the API health check fail until the project is resumed.
+See [Supabase pricing](https://supabase.com/pricing) for current plan limits.
 
 The backend does not apply migrations. Inspect the target project's schema and
 migration history, back up the database, and manually apply only missing
@@ -202,9 +210,10 @@ encryption key and optional Expo access token are server-side only.
 
 ### Supabase and EAS
 
-1. In Supabase's database connection panel, choose a connection supported by
-   the Render region and copy its connection string into Render's
-   `DATABASE_URL` secret field. Confirm TLS is enabled; never copy it to a
+1. In Supabase's database connection panel, choose the shared session pooler
+   (port `5432`) if Render cannot reach the direct endpoint, and copy its
+   connection string into Render's `DATABASE_URL` secret field. The backend
+   enforces TLS certificate verification; never copy the string to a
    frontend/mobile environment.
 2. Reconcile migration status and backups in Supabase before manually running
    any missing SQL migration. The application and deployment blueprint do not
