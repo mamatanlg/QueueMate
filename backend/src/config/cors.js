@@ -1,8 +1,10 @@
-export function createCorsOrigin(allowedOrigins) {
-  const originSet = new Set(allowedOrigins)
+export function isOriginAllowed(origin, allowedOrigins) {
+  return !origin || allowedOrigins.includes(origin)
+}
 
+export function createCorsOrigin(allowedOrigins) {
   return (origin, callback) => {
-    if (!origin || originSet.has(origin)) {
+    if (isOriginAllowed(origin, allowedOrigins)) {
       callback(null, true)
       return
     }

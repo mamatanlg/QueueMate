@@ -1,5 +1,12 @@
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1')
-  .replace(/\/+$/, '')
+import { getApiOrigin, normalizeApiBaseUrl } from './api-url'
+
+export const apiBaseUrl = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL, {
+  production: import.meta.env.PROD,
+})
+
+export function getBackendOrigin(pageOrigin = window.location.origin) {
+  return getApiOrigin(apiBaseUrl, pageOrigin)
+}
 
 export class ApiError extends Error {
   constructor(message, status = 0) {

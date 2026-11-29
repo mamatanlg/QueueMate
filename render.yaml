@@ -2,7 +2,7 @@ services:
   - type: web
     name: queue-system
     runtime: node
-    plan: free
+    plan: starter
     rootDir: backend
     buildCommand: npm ci
     startCommand: npm start
@@ -10,9 +10,17 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: TRUST_PROXY_HOPS
+        value: 1
       - key: DATABASE_URL
         sync: false
       - key: SESSION_SECRET
         sync: false
       - key: CLIENT_ORIGINS
+        sync: false
+      - key: EXPO_PUSH_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: EXPO_PUSH_ACCESS_TOKEN
         sync: false

@@ -6,11 +6,15 @@ export class ApiError extends Error {
   }
 }
 
-export function getApiUrl(path, baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL) {
+export function getApiUrl(
+  path,
+  baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL,
+  { production = process.env.NODE_ENV === 'production' } = {},
+) {
   const configuredUrl = baseUrl?.trim().replace(/\/+$/, '')
   if (!configuredUrl) {
     throw new ApiError(
-      'QueueMate API is not configured. Set EXPO_PUBLIC_API_BASE_URL to http://<computer-LAN-IP>:4000/api/v1 and restart Expo.',
+      'QueueMate API is not configured. Set EXPO_PUBLIC_API_BASE_URL to the backend URL ending in /api/v1.',
     )
   }
 
@@ -19,7 +23,7 @@ export function getApiUrl(path, baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL) 
     parsedUrl = new URL(configuredUrl)
   } catch {
     throw new ApiError(
-      'QueueMate API URL is invalid. Use the computer LAN IP and include /api/v1.',
+      'QueueMate API URL is invalid. Use the backend URL ending in /api/v1.',
     )
   }
 
@@ -33,9 +37,12 @@ export function getApiUrl(path, baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL) 
     || parsedUrl.hostname === 'localhost'
     || /^127(?:\.\d{1,3}){3}$/.test(parsedUrl.hostname)
     || parsedUrl.hostname === '[::1]'
+    || (production && parsedUrl.protocol !== 'https:')
   ) {
     throw new ApiError(
-      'QueueMate API URL must be a backend URL ending in /api/v1, not localhost. Use the computer LAN IP when testing on a phone.',
+      production
+        ? 'Production QueueMate API URLs must use HTTPS and end in /api/v1.'
+        : 'QueueMate API URL must end in /api/v1 and cannot use localhost. Use the computer LAN IP for local phone testing.',
     )
   }
 
