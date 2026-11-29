@@ -55,6 +55,7 @@ class QueueHttpDatabase {
           : [],
       }
     }
+
     if (sql.includes('SELECT w.id, w.window_number, w.window_name')
       && sql.includes('NOT EXISTS')) {
       const occupied = this.staff.is_active
@@ -401,15 +402,19 @@ function makeTicket(number, {
   transactionType = 'SOA',
 } = {}) {
   return {
-    id: `ticket-${date}-${number}`,
+    id: randomUUID(),
     business_date: date,
     queue_number: number,
     transaction_type: transactionType,
-    ticket_token_hash: createHash('sha256').update(`access-${number}`).digest('hex'),
+    ticket_token_hash: createHash('sha256').update(ticketAccessToken(number)).digest('hex'),
     issued_at: `${date}T00:00:00.000Z`,
     status,
     window_id: windowId,
   }
+}
+
+function ticketAccessToken(number) {
+  return `${String(number).padStart(3, '0')}${'A'.repeat(40)}`
 }
 
 test('public HTTP ticket issuance numbers tickets, creates near-turn events, and tracks with its access token', async (t) => {
@@ -561,6 +566,22 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
       windowNumber: 2,
     },
   })
+  const completedStatus = await requestJson(
+    origin,
+    `/api/v1/public/tickets/${database.tickets.find(({ queue_number }) => queue_number === 4).id}`,
+    { ticketToken: ticketAccessToken(4) },
+  )
+  assert.equal(completedStatus.status, 200)
+  assert.equal(completedStatus.body.status, 'completed')
+  assert.equal(completedStatus.body.windowNumber, 2)
+
+  const duplicateCompletion = await requestJson(
+    origin,
+    '/api/v1/cashier/current/complete',
+    { method: 'POST', token },
+  )
+  assert.equal(duplicateCompletion.status, 409)
+  assert.equal(duplicateCompletion.body.error.message, 'There is no current ticket')
 
   const skipTarget = database.tickets.find(({ queue_number }) => queue_number === 6)
   Object.assign(skipTarget, { status: 'serving', window_id: database.window.id })
@@ -580,6 +601,41 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
       windowNumber: 2,
     },
   })
+  const skippedStatus = await requestJson(
+    origin,
+    `/api/v1/public/tickets/${skipTarget.id}`,
+    { ticketToken: ticketAccessToken(6) },
+  )
+  assert.equal(skippedStatus.status, 200)
+  assert.equal(skippedStatus.body.status, 'skipped')
+  assert.equal(skippedStatus.body.windowNumber, 2)
+
+  const duplicateSkip = await requestJson(
+    origin,
+    '/api/v1/cashier/current/skip',
+    { method: 'POST', token },
+  )
+  assert.equal(duplicateSkip.status, 409)
+  assert.equal(duplicateSkip.body.error.message, 'There is no current ticket')
+})
+
+test('cashier cannot complete or skip a ticket that has not been called', async (t) => {
+  const waitingTicket = makeTicket(1)
+  const database = new QueueHttpDatabase({ tickets: [waitingTicket] })
+  const { origin, events } = await createHttpFixture(t, database)
+  const token = await loginCashier(origin)
+
+  for (const action of ['complete', 'skip']) {
+    const response = await requestJson(
+      origin,
+      `/api/v1/cashier/current/${action}`,
+      { method: 'POST', token },
+    )
+    assert.equal(response.status, 409)
+    assert.equal(response.body.error.message, 'There is no current ticket')
+    assert.equal(waitingTicket.status, 'waiting')
+  }
+  assert.deepEqual(events, [])
 })
 
 test('HTTP Call Next selects today and leaves yesterday waiting tickets untouched', async (t) => {

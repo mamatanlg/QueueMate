@@ -45,19 +45,33 @@ different static host.
 
 ## Render backend
 
-The root `render.yaml` defines one always-on Render web service:
+The root `render.yaml` defines one Render Free web service:
 
 - Root directory: `backend`
 - Install: `npm ci`
 - Start: `npm start` (`node src/server.js`)
 - Health check: `/api/v1/health/database`
-- Plan: `starter` (single instance; do not use a sleeping free instance for a
-  live real-time queue)
+- Plan: `free` (single instance; it can sleep when idle)
 
 The backend listens on Render's injected `PORT` and binds `0.0.0.0`. HTTP API
 and Socket.IO share the same server; Render terminates public TLS and supports
 WebSocket connections. The frontend and Expo app must use HTTPS, which upgrades
 Socket.IO connections to WSS.
+
+### Render Free availability
+
+Render Free is suitable for the initial low-cost deployment, but it is not
+always-on: after 15 minutes without inbound traffic, Render spins the web
+service down. The next HTTP request or new WebSocket connection wakes it; a
+cold start typically takes about a minute. Connected clients may lose real-time
+updates while the service is sleeping or restarting and must reconnect. Users
+may therefore see delayed first loads and queue updates after idle periods.
+
+The backend persists queue state in Supabase, not on the Render filesystem, so
+the free instance's ephemeral disk is not the queue database. Upgrade to a paid
+always-on plan when these idle-period delays are unacceptable. See
+[Render's Free instance limitations](https://render.com/docs/free#free-web-services)
+for current limits.
 
 Set these values in Render's environment settings. The blueprint marks
 credentials as unsynchronized so no secret values are committed:
@@ -152,7 +166,8 @@ encryption key and optional Expo access token are server-side only.
 2. Inspect Supabase migration state and back up the project; manually reconcile
    and apply missing migrations. No migration is run by this guide or app.
 3. Configure Render secrets, public frontend origin, Render proxy hop count,
-   production Node version, and paid always-on plan.
+   production Node version, and acknowledge Free-tier spin-down/cold-start
+   behavior.
 4. Deploy the backend and verify its database health endpoint and Socket.IO
    connectivity.
 5. Build/deploy the static frontend with `VITE_API_BASE_URL`; verify SPA route
@@ -175,7 +190,7 @@ encryption key and optional Expo access token are server-side only.
 ### Render
 
 1. Create a Blueprint from the repository's root `render.yaml`; verify the
-   service's root directory is `backend` and its plan is `starter`.
+   service's root directory is `backend` and its plan is `free`.
 2. Select a region near Supabase. Supply `DATABASE_URL`, a random
    `SESSION_SECRET`, and `CLIENT_ORIGINS` with the exact Cloudflare Pages
    production origin.

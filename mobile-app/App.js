@@ -318,6 +318,10 @@ export default function App() {
         ticketId,
         ticketAccessToken: credentials.ticketAccessToken,
       }
+      if (['completed', 'skipped'].includes(restoredTicket.status)) {
+        await clearStoredTicket(ticketId)
+        return
+      }
       activeTicketId.current = ticketId
       lastTicketStatus.current.clear()
       lastTicketStatus.current.set(ticketId, restoredTicket.status)
@@ -327,7 +331,7 @@ export default function App() {
     } finally {
       restoringTicketIds.current.delete(ticketId)
     }
-  }, [registerPushTokenForTicket])
+  }, [clearStoredTicket, registerPushTokenForTicket])
 
   const handleNotificationResponse = useCallback((response) => {
     const alertEvent = parseTicketAlertEvent(
@@ -390,6 +394,34 @@ export default function App() {
     triggerTicketAlert,
   ])
 
+  const finishTicket = useCallback(() => {
+    ticketFlowGeneration.current += 1
+    const oldTicketId = activeTicketId.current
+    activeTicketId.current = null
+    issueRequestInFlight.current = false
+    lastTicketStatus.current.clear()
+    alertedEvents.current.clear()
+    setNotificationMessage('')
+    nearTurnPlayer.pause()
+    calledPlayer.pause()
+    if (Platform.OS !== 'web') Vibration.cancel()
+    if (oldTicketId && Platform.OS !== 'web') {
+      void clearStoredTicket(oldTicketId).catch((error) => {
+        console.warn('QueueMate stored ticket could not be cleared.', error)
+      })
+    }
+    if (Platform.OS !== 'web') {
+      void Notifications.dismissAllNotificationsAsync().catch((error) => {
+        console.warn('QueueMate notifications could not be dismissed.', error)
+      })
+    }
+    setScanning(false)
+    setManualEntry(false)
+    setManualCode('')
+    scanHandled.current = false
+    dispatchFlow({ type: 'done' })
+  }, [calledPlayer, clearStoredTicket, nearTurnPlayer])
+
   useEffect(() => {
     if (!shouldMonitorTicket(ticket, flow.screen)) return undefined
 
@@ -418,6 +450,10 @@ export default function App() {
 
         if (ticketResult.status === 'fulfilled') {
           const updatedTicket = ticketResult.value
+          if (['completed', 'skipped'].includes(updatedTicket.status)) {
+            finishTicket()
+            break
+          }
           const previousStatus = lastTicketStatus.current.get(ticket.ticketId)
             ?? ticket.status
           if (isCalledTransition(previousStatus, updatedTicket.status)) {
@@ -533,6 +569,7 @@ export default function App() {
     flow.screen,
     refreshKey,
     triggerTicketAlert,
+    finishTicket,
   ])
 
   function acceptQueueEntryQr(value) {
@@ -664,33 +701,6 @@ export default function App() {
     }
   }
 
-  function finishTicket() {
-    ticketFlowGeneration.current += 1
-    const oldTicketId = activeTicketId.current
-    activeTicketId.current = null
-    issueRequestInFlight.current = false
-    lastTicketStatus.current.clear()
-    alertedEvents.current.clear()
-    setNotificationMessage('')
-    nearTurnPlayer.pause()
-    calledPlayer.pause()
-    if (Platform.OS !== 'web') Vibration.cancel()
-    if (oldTicketId && Platform.OS !== 'web') {
-      void clearStoredTicket(oldTicketId).catch((error) => {
-        console.warn('QueueMate stored ticket could not be cleared.', error)
-      })
-    }
-    if (Platform.OS !== 'web') {
-      void Notifications.dismissAllNotificationsAsync().catch((error) => {
-        console.warn('QueueMate notifications could not be dismissed.', error)
-      })
-    }
-    setScanning(false)
-    setManualEntry(false)
-    setManualCode('')
-    scanHandled.current = false
-    dispatchFlow({ type: 'done' })
-  }
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="light-content" backgroundColor={colors.blue} />
