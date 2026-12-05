@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import QrScanner from 'qr-scanner'
 import {
-  QUEUE_ENTRY_QR_PAYLOAD,
+  QUEUE_ENTRY_CODE_LENGTH,
   parseQueueEntryQr,
 } from '../../../mobile-app/queue-entry-qr.mjs'
 import {
@@ -91,7 +91,7 @@ function Scanner({ error, onCode, onCancel }) {
         </p>
       )}
       <button className="student-mobile__text-button" type="button" onClick={onCancel}>
-        Enter flow identifier manually
+        Enter today's code manually
       </button>
     </section>
   )
@@ -128,7 +128,7 @@ function StudentMobile() {
 
   const validateAccessCode = useCallback((value) => {
     if (!parseQueueEntryQr(value)) {
-      setAccessError('That QR code is not the official QueueMate queue-entry code.')
+      setAccessError('Enter the six-character code shown on the official QueueMate display.')
       return
     }
     setAccessError('')
@@ -204,6 +204,13 @@ function StudentMobile() {
     <main className="student-mobile">
       <div className="student-mobile__phone">
         <Brand />
+        <aside className="student-mobile__demo-notice" role="note">
+          <strong>DEMO / SIMULATION</strong>
+          <span>
+            Queue numbers shown here are generated locally. They are not registered with the backend
+            and are not real queue tickets.
+          </span>
+        </aside>
         {screen === 'scanner' && (
           cameraActive ? (
             <Scanner
@@ -224,7 +231,7 @@ function StudentMobile() {
               </button>
               <div className="student-mobile__divider"><span>OR</span></div>
               <button className="student-mobile__button student-mobile__button--secondary" type="button" onClick={() => { setAccessError(''); setScreen('manual') }}>
-                Enter flow identifier manually
+                Enter today's code manually
               </button>
               <p className="student-mobile__privacy">Camera access is requested only when you choose to scan.</p>
             </section>
@@ -236,18 +243,18 @@ function StudentMobile() {
             <button className="student-mobile__back" type="button" onClick={() => { setAccessError(''); setScreen('scanner') }}>← Back to scanner</button>
             <div className="student-mobile__intro">
               <span className="student-mobile__eyebrow">ALTERNATIVE ACCESS</span>
-              <h1>Enter QueueMate Flow Identifier</h1>
-              <p>Enter the official flow identifier shown beside the TV QR code.</p>
+              <h1>Enter today's QueueMate code</h1>
+              <p>Enter the six-character code shown beside the TV QR code.</p>
             </div>
             <form className="student-mobile__form" onSubmit={continueWithCode}>
-              <label htmlFor="mobile-access-code">Queue-entry flow identifier</label>
+              <label htmlFor="mobile-access-code">Daily queue-entry code</label>
               <input
-                autoCapitalize="none"
+                autoCapitalize="characters"
                 autoComplete="off"
                 id="mobile-access-code"
-                maxLength={QUEUE_ENTRY_QR_PAYLOAD.length}
+                maxLength={QUEUE_ENTRY_CODE_LENGTH}
                 onChange={(event) => { setAccessCode(event.target.value); setAccessError('') }}
-                placeholder={QUEUE_ENTRY_QR_PAYLOAD}
+                placeholder="ABC123"
                 value={accessCode}
               />
               {accessError && <p className="student-mobile__message student-mobile__message--error" role="alert">{accessError}</p>}

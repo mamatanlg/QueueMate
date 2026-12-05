@@ -16,6 +16,7 @@ class QueueHttpDatabase {
     availabilityStatus = 'available',
     assignedWindowId = 'window-2',
     nearTurnOffset = 5,
+    dailyCodes = new Map(),
   } = {}) {
     this.staff = {
       id: randomUUID(),
@@ -41,10 +42,32 @@ class QueueHttpDatabase {
     this.tickets = tickets.map((ticket) => ({ ...ticket }))
     this.notifications = []
     this.calls = []
+    this.dailyCodes = new Map(dailyCodes)
   }
 
   async query(sql, values = []) {
     this.calls.push({ sql, values })
+
+    if (sql.includes('AS expires_at')) {
+      return {
+        rows: [{
+          business_date: businessDate,
+          expires_at: '2026-11-13T16:00:00.000Z',
+        }],
+      }
+    }
+    if (sql.includes('INSERT INTO daily_queue_entry_codes')) {
+      const [date, code] = values
+      if (this.dailyCodes.has(date) || [...this.dailyCodes.values()].includes(code)) {
+        return { rows: [] }
+      }
+      this.dailyCodes.set(date, code)
+      return { rows: [{ code }] }
+    }
+    if (sql.includes('FROM daily_queue_entry_codes')) {
+      const code = this.dailyCodes.get(values[0])
+      return { rows: code ? [{ code }] : [] }
+    }
 
     if (sql.includes('INSERT INTO audit_logs')) return { rows: [] }
 
@@ -185,8 +208,25 @@ class QueueHttpDatabase {
         ? { rows: [{ id: knownTypes.get(name), name }] }
         : { rows: [] }
     }
-    if (sql.trim().startsWith('SELECT (NOW() AT TIME ZONE')) {
-      return { rows: [{ business_date: businessDate }] }
+    if (sql.includes('AS expires_at')) {
+      return {
+        rows: [{
+          business_date: businessDate,
+          expires_at: '2026-11-13T16:00:00.000Z',
+        }],
+      }
+    }
+    if (sql.includes('INSERT INTO daily_queue_entry_codes')) {
+      const [date, code] = values
+      if (this.dailyCodes.has(date) || [...this.dailyCodes.values()].includes(code)) {
+        return { rows: [] }
+      }
+      this.dailyCodes.set(date, code)
+      return { rows: [{ code }] }
+    }
+    if (sql.includes('FROM daily_queue_entry_codes')) {
+      const code = this.dailyCodes.get(values[0])
+      return { rows: code ? [{ code }] : [] }
     }
     if (sql.includes('INSERT INTO daily_queue_counters')) {
       this.ticketCounter += 1
@@ -420,14 +460,20 @@ function ticketAccessToken(number) {
 test('public HTTP ticket issuance numbers tickets, creates near-turn events, and tracks with its access token', async (t) => {
   const database = new QueueHttpDatabase()
   const { origin, events } = await createHttpFixture(t, database)
+  const codeResponse = await requestJson(origin, '/api/v1/public/queue-entry-code')
+  const repeatedCodeResponse = await requestJson(origin, '/api/v1/public/queue-entry-code')
+  assert.equal(codeResponse.status, 200)
+  assert.match(codeResponse.body.code, /^[A-Z0-9]{6}$/)
+  assert.equal(codeResponse.body.businessDate, businessDate)
+  assert.equal(repeatedCodeResponse.body.code, codeResponse.body.code)
 
   const first = await requestJson(origin, '/api/v1/public/tickets', {
     method: 'POST',
-    body: { transactionType: 'SOA' },
+    body: { transactionType: 'SOA', dailyCode: codeResponse.body.code },
   })
   const second = await requestJson(origin, '/api/v1/public/tickets', {
     method: 'POST',
-    body: { transactionType: 'Payment' },
+    body: { transactionType: 'Payment', dailyCode: codeResponse.body.code },
   })
 
   assert.equal(first.status, 201)
@@ -474,6 +520,41 @@ test('public HTTP ticket issuance numbers tickets, creates near-turn events, and
     'notification:created',
   ])
   assert.equal('ticketAccessToken' in events[0].payload, false)
+})
+
+test('ticket issuance rejects incorrect, malformed, and previous-day codes without queue writes', async (t) => {
+  const database = new QueueHttpDatabase({
+    dailyCodes: new Map([
+      ['2026-11-12', 'OLD123'],
+      [businessDate, 'TODAY1'],
+    ]),
+  })
+  const { origin } = await createHttpFixture(t, database)
+
+  const wrongCode = await requestJson(origin, '/api/v1/public/tickets', {
+    method: 'POST',
+    body: { transactionType: 'SOA', dailyCode: 'WRONG1' },
+  })
+  const malformedCode = await requestJson(origin, '/api/v1/public/tickets', {
+    method: 'POST',
+    body: { transactionType: 'SOA', dailyCode: 'BAD!' },
+  })
+  const previousDayCode = await requestJson(origin, '/api/v1/public/tickets', {
+    method: 'POST',
+    body: { transactionType: 'SOA', dailyCode: 'OLD123' },
+  })
+
+  assert.equal(wrongCode.status, 403)
+  assert.deepEqual(wrongCode.body, {
+    error: { status: 403, message: 'Queue entry code is invalid or expired' },
+  })
+  assert.equal(malformedCode.status, 400)
+  assert.equal(previousDayCode.status, 403)
+  assert.equal(database.ticketCounter, 0)
+  assert.equal(database.tickets.length, 0)
+  assert.equal(database.calls.some(({ sql }) => (
+    /INSERT INTO (?:daily_queue_counters|queue_tickets|queue_history)/.test(sql)
+  )), false)
 })
 
 test('push-token registration rejects malformed Expo tokens before database access', async (t) => {

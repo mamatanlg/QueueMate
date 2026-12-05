@@ -37,7 +37,8 @@ For a fresh database, apply these migrations in order from the repository root:
 4. [`database/migrations/003_flexible_cashier_window_assignments.sql`](../database/migrations/003_flexible_cashier_window_assignments.sql) permits cashier accounts without a window while preserving active-cashier-per-window uniqueness and independent, unassigned admin accounts. It stops if active assignment conflicts exist and does not modify staff or queue records.
 5. [`database/migrations/004_system_admin_audit_logs.sql`](../database/migrations/004_system_admin_audit_logs.sql) adds the separately provisioned `system_admin` role and append-only `audit_logs` table. It preserves all existing roles and records.
 6. [`database/migrations/005_ticket_push_notifications.sql`](../database/migrations/005_ticket_push_notifications.sql) adds private ticket-scoped Expo push registrations and delivery receipts, plus terminal-ticket cleanup. It does not change queue records or rules.
-7. Run the cashier seed script below to create any missing cashier accounts.
+7. [`database/migrations/006_daily_queue_entry_codes.sql`](../database/migrations/006_daily_queue_entry_codes.sql) adds an independent Manila-date queue-entry code registry; it does not modify existing queue or account records.
+8. Run the cashier seed script below to create any missing cashier accounts.
 
 The operational baseline is for a fresh database only. Do not replay it against an existing populated QueueMate database: it creates tables and inserts reference records. Check an existing installation against the baseline definitions and reconcile differences separately; do not recreate its tables or records. Apply the auth-session migration to an existing database only after verifying that its objects are not already present.
 
@@ -153,6 +154,7 @@ Cashier login returns `"window": null` for a cashier who has not selected a wind
 ### Public queue and tickets
 
 - `GET /api/v1/public/queue` — business date, latest daily number, waiting count, and active window statuses/current numbers.
+- `GET /api/v1/public/queue-entry-code` — current six-character alphanumeric code and its Manila business date/expiry; limited to 30 requests per IP per minute.
 - `POST /api/v1/public/tickets` — issues a ticket; limited to 10 requests per IP per minute.
 - `GET /api/v1/public/tickets/{ticketId}` — fetches ticket status using its ticket access token header.
 - `POST /api/v1/public/tickets/{ticketId}/push-token` — registers an Expo push token for that active ticket using its ticket access token; limited to 10 requests per IP per minute.
@@ -160,10 +162,10 @@ Cashier login returns `"window": null` for a cashier who has not selected a wind
 Issue request:
 
 ```json
-{ "transactionType": "SOA" }
+{ "transactionType": "SOA", "dailyCode": "ABC123" }
 ```
 
-Supported `transactionType` values are `SOA`, `Payment`, and `Other Transactions`.
+The backend validates `dailyCode` against the current `Asia/Manila` business date before incrementing the daily queue counter or writing a ticket. Codes expire at Manila midnight. Supported `transactionType` values are `SOA`, `Payment`, and `Other Transactions`.
 
 The push-token registration body is `{"expoPushToken":"ExponentPushToken[...]"}`. It returns only `{"registered":true}`. The backend creates near-turn notifications using the configured `near_turn_offset` against live waiting positions, including a newly issued ticket already inside that threshold. Called alerts are sent only while a ticket is being served. Expo receipts are processed asynchronously, and registrations are deactivated when their ticket is completed, skipped, or expired.
 

@@ -49,7 +49,7 @@ test('DONE from completed or skipped returns to QR entry and permits a new ticke
     assert.deepEqual(state, createInitialQueueFlow())
     assert.equal(shouldMonitorTicket(state.ticket, state.screen), false)
 
-    state = queueFlowReducer(state, { type: 'qr-accepted' })
+    state = queueFlowReducer(state, { type: 'qr-accepted', code: 'A1B2C3' })
     state = queueFlowReducer(state, { type: 'open-selection' })
     state = queueFlowReducer(state, {
       type: 'select-transaction',
@@ -57,6 +57,7 @@ test('DONE from completed or skipped returns to QR entry and permits a new ticke
     })
     assert.equal(state.screen, 'selection')
     assert.equal(state.selectedTransaction, 'SOA')
+    assert.equal(state.entryCode, 'A1B2C3')
 
     const secondTicket = {
       ticketId: `new-${status}`,

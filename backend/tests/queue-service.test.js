@@ -139,6 +139,11 @@ test('ticket issuance increments the Manila daily counter and stores only a toke
   const database = new ScriptedDatabase([
     { match: /FROM transaction_types/, rows: [{ id: randomUUID(), name: 'SOA' }] },
     { match: /Asia\/Manila/, rows: [{ business_date: '2026-11-13' }] },
+    {
+      match: /FROM daily_queue_entry_codes/,
+      values: ['2026-11-13'],
+      rows: [{ code: 'A1B2C3' }],
+    },
     { match: /ON CONFLICT \(business_date\)/, rows: [{ last_number: 1 }] },
     {
       match: /INSERT INTO queue_tickets/,
@@ -157,6 +162,7 @@ test('ticket issuance increments the Manila daily counter and stores only a toke
   const response = await issueTicket({
     database,
     transactionType: 'SOA',
+    dailyCode: 'A1B2C3',
     publicEvent: (event, payload) => events.push({ event, payload }),
   })
 
@@ -189,6 +195,11 @@ test('a newly issued ticket already inside the configured threshold gets one nea
   const database = new ScriptedDatabase([
     { match: /FROM transaction_types/, rows: [{ id: 'soa-type', name: 'SOA' }] },
     { match: /Asia\/Manila/, rows: [{ business_date: '2026-11-13' }] },
+    {
+      match: /FROM daily_queue_entry_codes/,
+      values: ['2026-11-13'],
+      rows: [{ code: 'A1B2C3' }],
+    },
     { match: /ON CONFLICT \(business_date\)/, rows: [{ last_number: 1 }] },
     {
       match: /INSERT INTO queue_tickets/,
@@ -216,6 +227,7 @@ test('a newly issued ticket already inside the configured threshold gets one nea
   const issued = await issueTicket({
     database,
     transactionType: 'SOA',
+    dailyCode: 'A1B2C3',
     publicEvent: (event, payload) => events.push({ event, payload }),
   })
 

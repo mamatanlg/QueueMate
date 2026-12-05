@@ -11,6 +11,9 @@ export const loginSchema = z.object({
 export const issueTicketSchema = z.object({
   body: z.object({
     transactionType: z.enum(['SOA', 'Payment', 'Other Transactions']),
+    dailyCode: z.string().regex(/^[A-Za-z0-9]{6}$/).transform((value) => (
+      value.toUpperCase()
+    )),
   }).strict(),
 })
 

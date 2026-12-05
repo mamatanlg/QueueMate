@@ -63,7 +63,7 @@ Set-Location mobile-app
 npm start
 ```
 
-The mobile app uses the public `POST /api/v1/public/tickets`, `GET /api/v1/public/tickets/:ticketId`, and `GET /api/v1/public/queue` routes. Ticket credentials are stored in the platform's secure storage so a notification tap can restore that ticket; no backend credentials or secrets are included in the app.
+The mobile app uses the public `GET /api/v1/public/queue-entry-code`, `POST /api/v1/public/tickets`, `GET /api/v1/public/tickets/:ticketId`, and `GET /api/v1/public/queue` routes. Ticket issuance requires the current six-character `Asia/Manila` daily code, which is also displayed on the public TV screen and validated by the backend. Ticket credentials are stored in the platform's secure storage so a notification tap can restore that ticket; no backend credentials or secrets are included in the app.
 
 Remote push alerts additionally require the backend migration `005_ticket_push_notifications.sql`, a backend-only `EXPO_PUSH_TOKEN_ENCRYPTION_KEY`, and Android FCM credentials configured for an EAS project. Set the non-secret `EXPO_PUBLIC_EAS_PROJECT_ID` in `mobile-app/.env` when available. Build and install a custom development/production app to test remote push; Android Expo Go does not support remote push. The app will continue live in-app monitoring and show an explicit notice if background push cannot be configured. Production builds must use the public HTTPS API URL.
 

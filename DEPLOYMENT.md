@@ -137,11 +137,29 @@ migrations in this order:
 4. `003_flexible_cashier_window_assignments.sql`
 5. `004_system_admin_audit_logs.sql`
 6. `005_ticket_push_notifications.sql` — needed for remote push.
+7. `006_daily_queue_entry_codes.sql` — required for daily queue-entry code display and ticket validation.
 
 Do not blindly replay migrations against an existing populated database.
 Provision cashier/admin accounts only after the schema is reconciled, using the
 documented backend scripts from a trusted local terminal. Never expose
 provisioning credentials in build variables or logs.
+
+### Daily queue-entry code release
+
+The updated backend requires `dailyCode` on every ticket-issuance request. Older
+native app versions do not send it and will be rejected after the backend
+cutover. Coordinate a release window and distribute the updated app; do not
+assume old clients remain compatible.
+
+For this feature, use this order:
+
+1. Back up the production database.
+2. Verify the migration history and confirm `006_daily_queue_entry_codes.sql` has not already been applied.
+3. Apply migration 006 exactly once.
+4. Deploy the updated backend.
+5. Deploy the updated TV/web frontend.
+6. Distribute the updated native app.
+7. Verify valid and invalid code issuance, TV QR retrieval, and cashier operations before considering the release complete.
 
 ## Expo Android and EAS
 

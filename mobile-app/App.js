@@ -22,7 +22,7 @@ import { io } from 'socket.io-client'
 import nearTurnSound from './assets/near-turn.wav'
 import calledSound from './assets/called.wav'
 import {
-  QUEUE_ENTRY_QR_PAYLOAD,
+  QUEUE_ENTRY_CODE_LENGTH,
   parseQueueEntryQr,
 } from './queue-entry-qr.mjs'
 import { apiRequest, getApiOrigin } from './api.mjs'
@@ -573,10 +573,11 @@ export default function App() {
   ])
 
   function acceptQueueEntryQr(value) {
-    if (!parseQueueEntryQr(value)) return false
+    const parsedCode = parseQueueEntryQr(value)
+    if (!parsedCode) return false
 
     ticketFlowGeneration.current += 1
-    dispatchFlow({ type: 'qr-accepted' })
+    dispatchFlow({ type: 'qr-accepted', code: parsedCode.code })
     setManualEntry(false)
     setScanning(false)
     return true
@@ -606,7 +607,7 @@ export default function App() {
     } catch {
       dispatchFlow({
         type: 'message',
-        message: 'Camera access is unavailable right now. Please enter the flow identifier manually.',
+        message: 'Camera access is unavailable right now. Please enter today\'s code manually.',
       })
     }
   }
@@ -628,7 +629,7 @@ export default function App() {
     if (!manualCode.trim()) {
       dispatchFlow({
         type: 'message',
-        message: 'Enter the official flow identifier shown beside the TV QR code.',
+        message: 'Enter the six-character code shown beside the TV QR code.',
       })
       return
     }
@@ -636,7 +637,7 @@ export default function App() {
     if (!acceptQueueEntryQr(manualCode)) {
       dispatchFlow({
         type: 'message',
-        message: 'Invalid flow identifier. Check the official code shown on the Public TV Display.',
+        message: 'Invalid daily code. Check the code shown on the Public TV Display.',
       })
     }
   }
@@ -657,7 +658,10 @@ export default function App() {
     try {
       const issuedTicket = await apiRequest('/public/tickets', {
         method: 'POST',
-        body: { transactionType: flow.selectedTransaction },
+        body: {
+          transactionType: flow.selectedTransaction,
+          dailyCode: flow.entryCode,
+        },
       })
       if (requestGeneration !== ticketFlowGeneration.current) return
       if (
@@ -1055,14 +1059,14 @@ export default function App() {
               <Text style={styles.successIconText}>✓</Text>
             </View>
             <View style={styles.intro}>
-              <Text style={styles.eyebrow}>QUEUE ENTRY VERIFIED</Text>
+              <Text style={styles.eyebrow}>DAILY ENTRY CODE ACCEPTED</Text>
               <Text style={styles.title}>Queue entry ready</Text>
               <Text style={styles.description}>
-                The QueueMate queue-entry QR was verified. Select a service to request a live ticket.
+                Select a service to request a live ticket. The server will verify today's code when issuing it.
               </Text>
             </View>
             <View style={styles.confirmedCodeCard}>
-              <Text style={styles.confirmedCodeLabel}>QUEUE ENTRY</Text>
+              <Text style={styles.confirmedCodeLabel}>TODAY'S ENTRY CODE</Text>
               <Text style={styles.confirmedCode}>{flow.confirmedCode}</Text>
             </View>
             <Text style={styles.successNote}>
@@ -1121,7 +1125,7 @@ export default function App() {
               }}
               style={styles.manualLink}
             >
-              <Text style={styles.manualLinkText}>Enter flow identifier manually</Text>
+              <Text style={styles.manualLinkText}>Enter today's code manually</Text>
             </TouchableOpacity>
           </View>
         ) : manualEntry ? (
@@ -1138,22 +1142,22 @@ export default function App() {
             </TouchableOpacity>
             <View style={styles.intro}>
               <Text style={styles.eyebrow}>ALTERNATIVE ACCESS</Text>
-              <Text style={styles.title}>Enter QueueMate flow identifier</Text>
+              <Text style={styles.title}>Enter today's QueueMate code</Text>
               <Text style={styles.description}>
-                Enter the official flow identifier shown beside the Public TV QR code.
+                Enter the six-character code shown beside the Public TV QR code.
               </Text>
             </View>
             <TextInput
-              accessibilityLabel="Queue-entry flow identifier"
-              autoCapitalize="none"
+              accessibilityLabel="Daily queue-entry code"
+              autoCapitalize="characters"
               autoCorrect={false}
               onChangeText={(value) => {
                 setManualCode(value)
                 dispatchFlow({ type: 'message', message: '' })
               }}
               onSubmitEditing={submitManualCode}
-              maxLength={QUEUE_ENTRY_QR_PAYLOAD.length}
-              placeholder={QUEUE_ENTRY_QR_PAYLOAD}
+              maxLength={QUEUE_ENTRY_CODE_LENGTH}
+              placeholder="ABC123"
               placeholderTextColor="#8290B5"
               returnKeyType="done"
               style={styles.input}
@@ -1204,7 +1208,7 @@ export default function App() {
               }}
               style={[styles.button, styles.secondaryButton]}
             >
-              <Text style={styles.secondaryButtonText}>Enter Flow Identifier</Text>
+              <Text style={styles.secondaryButtonText}>Enter Daily Code</Text>
             </TouchableOpacity>
 
             {flow.message ? <Text style={styles.message}>{flow.message}</Text> : null}

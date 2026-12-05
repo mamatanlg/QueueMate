@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { io } from 'socket.io-client'
 import { apiRequest, getBackendOrigin } from '../../services/api'
-import { QUEUE_ENTRY_QR_PAYLOAD } from '../../../mobile-app/queue-entry-qr.mjs'
 import { displayAdvertisement } from './displayMockData'
 import './PublicDisplay.css'
 
@@ -50,6 +49,8 @@ function PublicDisplay() {
   const [queue, setQueue] = useState(null)
   const [queueLoading, setQueueLoading] = useState(true)
   const [queueError, setQueueError] = useState('')
+  const [dailyEntryCode, setDailyEntryCode] = useState(null)
+  const [dailyEntryCodeError, setDailyEntryCodeError] = useState('')
   const [socketConnected, setSocketConnected] = useState(false)
   const refreshQueueRef = useRef(null)
   const advertisement = displayAdvertisement[advertisementIndex]
@@ -104,6 +105,43 @@ function PublicDisplay() {
   }, [])
 
   useEffect(() => {
+    let active = true
+    let requestInFlight = false
+
+    async function refreshDailyEntryCode() {
+      if (requestInFlight) return
+      requestInFlight = true
+      try {
+        const response = await apiRequest('/public/queue-entry-code')
+        if (!/^[A-Z0-9]{6}$/.test(response.code)) {
+          throw new Error('The backend returned an invalid daily code.')
+        }
+        if (active) {
+          setDailyEntryCode(response.code)
+          setDailyEntryCodeError('')
+        }
+      } catch {
+        if (active) {
+          setDailyEntryCode(null)
+          setDailyEntryCodeError('The daily queue-entry code is unavailable.')
+        }
+      } finally {
+        requestInFlight = false
+      }
+    }
+
+    void refreshDailyEntryCode()
+    const timer = window.setInterval(() => {
+      void refreshDailyEntryCode()
+    }, 30 * 1000)
+
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000)
     return () => window.clearInterval(timer)
   }, [])
@@ -154,14 +192,18 @@ function PublicDisplay() {
               <span>LATEST QUEUE NUMBER</span>
               <strong>{queue?.latestIssuedQueueNumber ?? '—'}</strong>
             </div>
-            <aside className="tv-qr-card" aria-label="QueueMate official queue-entry QR code">
+            <aside className="tv-qr-card" aria-label="QueueMate daily queue-entry code">
               <div className="tv-qr-card__code">
-                <QRCodeSVG value={QUEUE_ENTRY_QR_PAYLOAD} size={150} level="M" includeMargin />
+                {dailyEntryCode
+                  ? <QRCodeSVG value={dailyEntryCode} size={150} level="M" includeMargin />
+                  : <span role="status">{dailyEntryCodeError || 'Loading daily code…'}</span>}
               </div>
               <div className="tv-qr-card__copy">
                 <span>SCAN TO START QUEUE ENTRY</span>
-                <p>Or enter this official flow identifier in the student app:</p>
-                <code className="tv-qr-card__manual-code">{QUEUE_ENTRY_QR_PAYLOAD}</code>
+                <p>Or enter today's six-character code in the student app:</p>
+                {dailyEntryCode && (
+                  <code className="tv-qr-card__manual-code">{dailyEntryCode}</code>
+                )}
               </div>
             </aside>
             {displayAdvertisement.length > 1 && (

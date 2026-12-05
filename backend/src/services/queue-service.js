@@ -4,6 +4,7 @@ import { withTransaction } from '../db/transaction.js'
 import { writeAuditLog } from './audit-service.js'
 import { scheduleExpoPushNotification } from './push-notification-service.js'
 import { hashTicketAccessToken } from './ticket-token.js'
+import { getManilaBusinessDay } from './daily-queue-entry-code.js'
 
 const ticketTokenBytes = 32
 
@@ -78,7 +79,12 @@ async function lockCashierWindow(client, auth) {
   return cashier.assigned_window_id
 }
 
-export async function issueTicket({ database, transactionType, publicEvent }) {
+export async function issueTicket({
+  database,
+  transactionType,
+  dailyCode,
+  publicEvent,
+}) {
   const accessToken = randomBytes(ticketTokenBytes).toString('base64url')
 
   const issued = await withTransaction(database, async (client) => {
@@ -90,10 +96,17 @@ export async function issueTicket({ database, transactionType, publicEvent }) {
     const type = typeResult.rows[0]
     if (!type) throw new HttpError(400, 'Transaction type is unavailable')
 
-    const dateResult = await client.query(
-      `SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date AS business_date`,
+    const { businessDate } = await getManilaBusinessDay(client)
+    const entryCodeResult = await client.query(
+      `SELECT code
+       FROM daily_queue_entry_codes
+       WHERE business_date = $1`,
+      [businessDate],
     )
-    const businessDate = dateResult.rows[0].business_date
+    if (entryCodeResult.rows[0]?.code !== dailyCode) {
+      throw new HttpError(403, 'Queue entry code is invalid or expired')
+    }
+
     const counterResult = await client.query(
       `INSERT INTO daily_queue_counters (business_date, last_number)
        VALUES ($1, 1)

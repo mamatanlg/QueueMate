@@ -1,9 +1,9 @@
-export const QUEUE_ENTRY_QR_PAYLOAD = 'queuemate://queue-entry/v1'
+export const QUEUE_ENTRY_CODE_LENGTH = 6
 
 export function parseQueueEntryQr(payload) {
-  if (typeof payload !== 'string' || payload !== QUEUE_ENTRY_QR_PAYLOAD) {
-    return null
-  }
+  if (typeof payload !== 'string') return null
+  const code = payload.toUpperCase()
+  if (!/^[A-Z0-9]{6}$/.test(code)) return null
 
-  return { flow: 'queue-entry', version: 1 }
+  return { flow: 'queue-entry', version: 1, code }
 }

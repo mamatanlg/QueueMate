@@ -45,6 +45,8 @@
 .student-mobile__brand > span:last-child > span { color: var(--mobile-yellow); }
 .student-mobile__brand-mark { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; background: var(--mobile-yellow); color: var(--mobile-blue); font-size: 18px; }
 .student-mobile__school { color: #fff; font-size: 8px; font-weight: 700; letter-spacing: .75px; text-align: right; }
+.student-mobile__demo-notice { display: grid; gap: 3px; margin: 12px 16px 0; padding: 10px 12px; border: 1px solid #e5bf53; border-radius: 9px; background: #fff8df; color: #594600; font-size: 11px; line-height: 1.4; }
+.student-mobile__demo-notice strong { font-size: 10px; letter-spacing: .7px; }
 .student-mobile__screen { display: flex; flex-direction: column; padding: 24px 22px 28px; }
 .student-mobile__back { align-self: flex-start; min-height: 38px; margin: -7px 0 12px -8px; padding: 6px 8px; color: var(--mobile-blue); font-size: 13px; font-weight: 700; }
 .student-mobile__intro { margin: 20px 0 24px; }

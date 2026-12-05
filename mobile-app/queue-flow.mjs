@@ -3,6 +3,7 @@ export function createInitialQueueFlow() {
     screen: 'welcome',
     accessGranted: false,
     confirmedCode: '',
+    entryCode: '',
     selectedTransaction: '',
     ticket: null,
     queue: null,
@@ -61,7 +62,8 @@ export function queueFlowReducer(state, action) {
         ...state,
         screen: 'verified',
         accessGranted: true,
-        confirmedCode: 'Verified',
+        confirmedCode: action.code,
+        entryCode: action.code,
         message: '',
       }
     case 'open-selection':
