@@ -46,12 +46,34 @@ test('called alerts are triggered only on transition into serving', () => {
   assert.equal(isCalledTransition('waiting', 'completed'), false)
 })
 
-test('each alert event is claimed once per ticket and event type', () => {
+test('call alerts deduplicate by call attempt while other events remain single-shot', () => {
   const alertedEvents = new Set()
   assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'near-turn'), true)
   assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'near-turn'), false)
-  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called'), true)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', '1'), true)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', '1'), false)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', '2'), true)
   assert.equal(claimAlertOnce(alertedEvents, 'ticket-b', 'near-turn'), true)
+})
+
+test('polling, socket, and push call alerts share one event ID', () => {
+  const callId = 'call-history-id-1'
+  const pollingEvent = { ticketId: 'ticket-a', eventType: 'called', callId }
+  const socketEvent = { ticketId: 'ticket-a', eventType: 'called', callId }
+  const pushEvent = parseTicketAlertEvent({
+    ticketId: 'ticket-a',
+    eventType: 'called',
+    callId,
+    callAttempt: 1,
+  })
+  const alertedEvents = new Set()
+
+  assert.equal(pollingEvent.callId, socketEvent.callId)
+  assert.equal(pollingEvent.callId, pushEvent.eventId)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', pollingEvent.callId), true)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', socketEvent.callId), false)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', pushEvent.eventId), false)
+  assert.equal(claimAlertOnce(alertedEvents, 'ticket-a', 'called', 'call-history-id-2'), true)
 })
 
 test('near-turn and called effects each play sound and vibrate only once', () => {
@@ -64,11 +86,11 @@ test('near-turn and called effects each play sound and vibrate only once', () =>
       vibrate: () => { effects.vibration += 1 },
     }
     assert.equal(
-      triggerAlertOnce(alertedEvents, 'ticket-a', eventType, eventEffects),
+      triggerAlertOnce(alertedEvents, 'ticket-a', eventType, eventEffects, '1'),
       true,
     )
     assert.equal(
-      triggerAlertOnce(alertedEvents, 'ticket-a', eventType, eventEffects),
+      triggerAlertOnce(alertedEvents, 'ticket-a', eventType, eventEffects, '1'),
       false,
     )
   }
@@ -83,13 +105,24 @@ test('push alert payloads are normalized and invalid or unrelated events are ign
   }), {
     ticketId: 'ticket-1',
     eventType: 'near-turn',
+    eventId: null,
   })
   assert.deepEqual(parseTicketAlertEvent({
     ticketId: 'ticket-2',
     eventType: 'called',
+    callAttempt: 2,
   }), {
     ticketId: 'ticket-2',
     eventType: 'called',
+    eventId: '2',
+  })
+  assert.deepEqual(parseTicketAlertEvent({
+    ticketId: 'ticket-3',
+    eventType: 'completed',
+  }), {
+    ticketId: 'ticket-3',
+    eventType: 'completed',
+    eventId: null,
   })
   assert.equal(parseTicketAlertEvent({ ticketId: 'ticket-1', eventType: 'other' }), null)
   assert.equal(parseTicketAlertEvent({ eventType: 'called' }), null)

@@ -68,6 +68,7 @@ class ConcurrentQueueDatabase {
           return { rows: [] }
         }
         if (sql.includes('INSERT INTO audit_logs')) return { rows: [] }
+        if (sql.includes("details->>'idempotencyKey'")) return { rows: [] }
         if (sql.includes('FROM staff') && sql.includes("role = 'cashier'")) {
           const staffId = values[0]
           return {
@@ -104,6 +105,9 @@ class ConcurrentQueueDatabase {
           const ticket = this.tickets.find((item) => item.id === values[0])
           Object.assign(ticket, { status: 'serving', window_id: values[1] })
           return { rows: [] }
+        }
+        if (sql.includes('INSERT INTO queue_history')) {
+          return { rows: [{ id: randomUUID() }] }
         }
         if (sql.includes("VALUES ($1, 'called')")) {
           return { rows: [{ id: 'called-notification' }] }
@@ -286,6 +290,41 @@ test('ticket status requires its access token and hides the window until called'
   assert.match(query, /setting_key = 'near_turn_offset'/)
 })
 
+test('serving ticket status returns the stable ID of its latest call attempt', async () => {
+  const database = {
+    async query(sql) {
+      assert.match(sql, /FROM queue_history/)
+      assert.match(sql, /ORDER BY created_at DESC, id DESC/)
+      return {
+        rows: [{
+          business_date: '2026-11-13',
+          queue_number: 1,
+          status: 'serving',
+          issued_at: '2026-11-13T00:00:00.000Z',
+          called_at: '2026-11-13T00:05:00.000Z',
+          completed_at: null,
+          skipped_at: null,
+          transaction_type: 'SOA',
+          window_number: 2,
+          queue_position: null,
+          near_turn_offset: 5,
+          call_id: 'call-history-id-2',
+          call_attempt: 2,
+        }],
+      }
+    },
+  }
+
+  const ticket = await getTicketStatus({
+    database,
+    ticketId: randomUUID(),
+    accessToken: 'a'.repeat(43),
+  })
+
+  assert.equal(ticket.callId, 'call-history-id-2')
+  assert.equal(ticket.callAttempt, 2)
+})
+
 test('public waiting counts and window current tickets are scoped to the Manila business date', async () => {
   const queryCalls = []
   const database = {
@@ -379,6 +418,7 @@ test('call next alerts tickets within the configured waiting-position threshold'
       window_number: 2,
       availability_status: 'available',
     }] },
+    { match: /details->>'idempotencyKey'/, rows: [] },
     { match: /status = 'serving'[\s\S]*FOR UPDATE/ },
     {
       match: /business_date = \(NOW\(\) AT TIME ZONE 'Asia\/Manila'\)::date[\s\S]*ORDER BY q\.queue_number[\s\S]*FOR UPDATE OF q/,
@@ -390,7 +430,7 @@ test('call next alerts tickets within the configured waiting-position threshold'
       }],
     },
     { match: /SET status = 'serving'/ },
-    { match: /INSERT INTO queue_history/ },
+    { match: /INSERT INTO queue_history/, rows: [{ id: 'initial-call-id' }] },
     { match: /VALUES \(\$1, 'called'\)/, rows: [{ id: randomUUID() }] },
     {
       match: /ROW_NUMBER\(\) OVER[\s\S]*near_turn_offset/,
@@ -415,6 +455,8 @@ test('call next alerts tickets within the configured waiting-position threshold'
     businessDate: '2026-11-13',
     status: 'serving',
     windowNumber: 2,
+    callAttempt: 1,
+    callId: 'initial-call-id',
   })
   const nextQuery = database.calls.find(({ sql }) => sql.includes('FOR UPDATE OF q'))
   assert.match(nextQuery.sql, /LIMIT 1\s+FOR UPDATE OF q/)
@@ -431,6 +473,9 @@ test('call next alerts tickets within the configured waiting-position threshold'
     { ticketNumber: '005', alertType: 'called' },
     { ticketNumber: '010', alertType: 'near_turn' },
   ])
+  assert.equal(events[0].payload.ticketId, ticketId)
+  assert.equal(events[0].payload.callId, 'initial-call-id')
+  assert.equal(events[0].payload.callAttempt, 1)
   assert.equal(
     events.some(({ payload }) => 'ticketAccessToken' in payload),
     false,
@@ -496,6 +541,7 @@ test('a cashier cannot call another ticket while their window has a serving tick
       window_number: 1,
       availability_status: 'available',
     }] },
+    { match: /details->>'idempotencyKey'/, rows: [] },
     { rows: [{ id: randomUUID() }] },
   ])
 
@@ -543,6 +589,7 @@ test('an unavailable cashier window cannot claim a waiting ticket', async () => 
       window_number: 3,
       availability_status: 'unavailable',
     }] },
+    { match: /details->>'idempotencyKey'/, rows: [] },
   ])
 
   await assert.rejects(
@@ -565,6 +612,8 @@ test('skipping completes only the assigned window current ticket and creates no 
       queue_number: 5,
       current_business_date: '2026-11-13',
     }] },
+    { match: /COUNT\(\*\)::integer AS call_attempts/, rows: [{ call_attempts: 3 }] },
+    { match: /FROM ticket_push_subscriptions/, rows: [] },
     { match: /skipped_at = NOW\(\)/, values: [ticketId, 'skipped'] },
     { match: /'serving', \$4, \$5::jsonb/ },
   ])
@@ -582,8 +631,10 @@ test('skipping completes only the assigned window current ticket and creates no 
   assert.equal(audit.values[3], 'queue.ticket.skipped')
   assert.deepEqual(events.map(({ event }) => event), ['ticket:skipped'])
   assert.equal(database.calls.some(({ sql }) => sql.includes('INSERT INTO notifications')), false)
-  assert.equal(database.calls[4].values[0], ticketId)
-  assert.equal(database.calls[4].values[1], 'skipped')
+  assert.equal(
+    database.calls.find(({ sql }) => /'serving', \$4, \$5::jsonb/.test(sql)).values[0],
+    ticketId,
+  )
   database.assertDone()
 })
 
@@ -599,6 +650,7 @@ test('completing a current ticket records completion and emits the public event'
       queue_number: 2,
       current_business_date: '2026-11-13',
     }] },
+    { match: /FROM ticket_push_subscriptions/, rows: [] },
     { match: /completed_at = NOW\(\)/ },
     { match: /'serving', \$4, \$5::jsonb/ },
   ])

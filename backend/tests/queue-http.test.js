@@ -17,6 +17,7 @@ class QueueHttpDatabase {
     assignedWindowId = 'window-2',
     nearTurnOffset = 5,
     dailyCodes = new Map(),
+    callCooldownSeconds = 0,
   } = {}) {
     this.staff = {
       id: randomUUID(),
@@ -42,7 +43,9 @@ class QueueHttpDatabase {
     this.tickets = tickets.map((ticket) => ({ ...ticket }))
     this.notifications = []
     this.calls = []
+    this.callHistory = []
     this.dailyCodes = new Map(dailyCodes)
+    this.callCooldownSeconds = callCooldownSeconds
   }
 
   async query(sql, values = []) {
@@ -201,7 +204,6 @@ class QueueHttpDatabase {
       const knownTypes = new Map([
         ['SOA', 'type-soa'],
         ['Payment', 'type-payment'],
-        ['Other Transactions', 'type-other'],
       ])
       const name = values[0]
       return knownTypes.has(name)
@@ -237,7 +239,6 @@ class QueueHttpDatabase {
       const typeById = new Map([
         ['type-soa', 'SOA'],
         ['type-payment', 'Payment'],
-        ['type-other', 'Other Transactions'],
       ])
       const ticket = {
         id: randomUUID(),
@@ -260,7 +261,21 @@ class QueueHttpDatabase {
         }],
       }
     }
-    if (sql.includes('INSERT INTO queue_history')) return { rows: [] }
+    if (sql.includes('INSERT INTO queue_history')) {
+      if (sql.includes("'called'")) {
+        const history = {
+          id: randomUUID(),
+          ticketId: values[0],
+          staffId: values[1],
+          windowId: values[2],
+          details: JSON.parse(values[3]),
+          createdAt: Date.now(),
+        }
+        this.callHistory.push(history)
+        return { rows: [{ id: history.id }] }
+      }
+      return { rows: [] }
+    }
     if (sql.includes('WITH settings AS') && sql.includes('waiting_positions')) {
       const waiting = this.tickets
         .filter((ticket) => (
@@ -294,6 +309,65 @@ class QueueHttpDatabase {
         }] }
         : { rows: [] }
     }
+    if (sql.includes("details->>'legacyCallOperation'")) {
+      const operation = sql.includes("'queue_next'")
+        ? 'queue_next'
+        : 'repeat_current'
+      const [staffId, windowId, ticketId] = values
+      const history = this.callHistory.find((item) => (
+        item.staffId === staffId
+        && item.windowId === windowId
+        && item.ticketId === (ticketId ?? item.ticketId)
+        && item.details.legacyCallOperation === operation
+        && Date.now() - item.createdAt < 5000
+      ))
+      const ticket = history && this.tickets.find(({ id, status }) => (
+        id === history.ticketId && status === 'serving'
+      ))
+      return {
+        rows: history && ticket
+          ? [{
+            ticket_id: ticket.id,
+            call_id: history.id,
+            call_attempt: history.details.callAttempt,
+            queue_number: ticket.queue_number,
+            business_date: ticket.business_date,
+            transaction_type: ticket.transaction_type,
+          }]
+          : [],
+      }
+    }
+    if (sql.includes("details->>'idempotencyKey'")) {
+      if (sql.includes('WHERE ticket_id = $1')) {
+        const history = this.callHistory.find((item) => (
+          item.ticketId === values[0]
+          && item.details.idempotencyKey === values[1]
+        ))
+        return {
+          rows: history
+            ? [{ id: history.id, call_attempt: history.details.callAttempt }]
+            : [],
+        }
+      }
+      const history = this.callHistory.find((item) => (
+        item.staffId === values[0]
+        && item.windowId === values[1]
+        && item.details.idempotencyKey === values[2]
+      ))
+      const ticket = history && this.tickets.find(({ id }) => id === history.ticketId)
+      return {
+        rows: history && ticket
+          ? [{
+            ticket_id: ticket.id,
+            call_id: history.id,
+            call_attempt: history.details.callAttempt,
+            queue_number: ticket.queue_number,
+            business_date: ticket.business_date,
+            transaction_type: ticket.transaction_type,
+          }]
+          : [],
+      }
+    }
     if (sql.includes('assigned_window_id = $1')) {
       const occupied = this.staff.is_active
         && this.staff.assigned_window_id === values[0]
@@ -315,7 +389,7 @@ class QueueHttpDatabase {
       this.staff.assigned_window_id = values[1]
       return { rows: [] }
     }
-    if (sql.includes('FOR UPDATE OF q')) {
+    if (sql.includes('FOR UPDATE OF q') && !sql.includes("status = 'serving'")) {
       const ticket = this.tickets
         .filter((ticket) => (
           ticket.status === 'waiting' && ticket.business_date === businessDate
@@ -342,6 +416,9 @@ class QueueHttpDatabase {
       })
       return { rows: [] }
     }
+    if (sql.includes('UPDATE queue_tickets SET called_at = NOW()')) {
+      return { rows: [] }
+    }
     if (sql.includes("VALUES ($1, 'called')")) {
       const notification = { ticket_id: values[0], alert_type: 'called' }
       this.notifications.push(notification)
@@ -360,6 +437,23 @@ class QueueHttpDatabase {
       this.notifications.push(notification)
       return { rows: [{ id: randomUUID() }] }
     }
+    if (sql.includes('SELECT q.id, q.business_date, q.queue_number')
+      && sql.includes("status = 'serving'")) {
+      const ticket = this.tickets.find((item) => (
+        item.window_id === values[0] && item.status === 'serving'
+      ))
+      return {
+        rows: ticket
+          ? [{
+            id: ticket.id,
+            business_date: ticket.business_date,
+            queue_number: ticket.queue_number,
+            current_business_date: businessDate,
+            transaction_type: ticket.transaction_type,
+          }]
+          : [],
+      }
+    }
     if (sql.includes('SELECT id, business_date, queue_number')
       && sql.includes("status = 'serving'")) {
       const ticket = this.tickets.find((item) => (
@@ -375,6 +469,22 @@ class QueueHttpDatabase {
           }]
           : [],
       }
+    }
+    if (sql.includes('COUNT(*)::integer AS call_attempts')) {
+      const callAttempts = this.callHistory.filter((item) => item.ticketId === values[0]).length
+      return {
+        rows: [{
+          call_attempts: callAttempts,
+          cooldown_seconds: this.callCooldownSeconds,
+        }],
+      }
+    }
+    if (sql.includes('FROM ticket_push_subscriptions')) return { rows: [] }
+    if (sql.includes('INSERT INTO notifications')
+      && sql.includes('VALUES ($1, $2)')) {
+      const notification = { ticket_id: values[0], alert_type: values[1] }
+      this.notifications.push(notification)
+      return { rows: [{ id: randomUUID() }] }
     }
     if (/SET status = \$2, (?:completed_at|skipped_at) = NOW\(\)/.test(sql)) {
       const ticket = this.tickets.find(({ id }) => id === values[0])
@@ -522,6 +632,24 @@ test('public HTTP ticket issuance numbers tickets, creates near-turn events, and
   assert.equal('ticketAccessToken' in events[0].payload, false)
 })
 
+test('public HTTP ticket issuance rejects unsupported Other Transactions', async (t) => {
+  const database = new QueueHttpDatabase()
+  const { origin } = await createHttpFixture(t, database)
+  const codeResponse = await requestJson(origin, '/api/v1/public/queue-entry-code')
+
+  const response = await requestJson(origin, '/api/v1/public/tickets', {
+    method: 'POST',
+    body: {
+      transactionType: 'Other Transactions',
+      dailyCode: codeResponse.body.code,
+    },
+  })
+
+  assert.equal(response.status, 400)
+  assert.equal(database.ticketCounter, 0)
+  assert.equal(database.tickets.length, 0)
+})
+
 test('ticket issuance rejects incorrect, malformed, and previous-day codes without queue writes', async (t) => {
   const database = new QueueHttpDatabase({
     dailyCodes: new Map([
@@ -557,6 +685,51 @@ test('ticket issuance rejects incorrect, malformed, and previous-day codes witho
   )), false)
 })
 
+test('legacy cashier call requests without a body remain accepted', async (t) => {
+  const database = new QueueHttpDatabase({ tickets: [makeTicket(1)] })
+  const { origin } = await createHttpFixture(t, database)
+  const token = await loginCashier(origin)
+
+  const request = {
+    method: 'POST',
+    token,
+  }
+  const next = await requestJson(origin, '/api/v1/cashier/queue/next', request)
+  const retry = await requestJson(origin, '/api/v1/cashier/queue/next', request)
+
+  assert.equal(next.status, 200)
+  assert.equal(next.body.callAttempt, 1)
+  assert.equal(retry.status, 200)
+  assert.equal(retry.body.callId, next.body.callId)
+  assert.equal(database.callHistory.length, 1)
+  assert.match(database.callHistory[0].details.idempotencyKey, /^[0-9a-f-]{36}$/)
+  assert.equal(database.callHistory[0].details.legacyCallOperation, 'queue_next')
+})
+
+test('legacy repeat-call retries replay the prior action without creating another call', async (t) => {
+  const database = new QueueHttpDatabase({
+    tickets: [makeTicket(1, { status: 'serving', windowId: 'window-2' })],
+  })
+  const { origin } = await createHttpFixture(t, database)
+  const token = await loginCashier(origin)
+
+  const request = {
+    method: 'POST',
+    token,
+  }
+  const repeatedCall = await requestJson(origin, '/api/v1/cashier/current/call', request)
+  const retry = await requestJson(origin, '/api/v1/cashier/current/call', request)
+
+  assert.equal(repeatedCall.status, 200)
+  assert.equal(repeatedCall.body.callAttempt, 1)
+  assert.equal(retry.status, 200)
+  assert.equal(retry.body.callId, repeatedCall.body.callId)
+  assert.equal(retry.body.callAttempt, repeatedCall.body.callAttempt)
+  assert.equal(database.callHistory.length, 1)
+  assert.match(database.callHistory[0].details.idempotencyKey, /^[0-9a-f-]{36}$/)
+  assert.equal(database.callHistory[0].details.legacyCallOperation, 'repeat_current')
+})
+
 test('push-token registration rejects malformed Expo tokens before database access', async (t) => {
   const database = new QueueHttpDatabase()
   const { origin } = await createHttpFixture(t, database)
@@ -587,10 +760,11 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   const { origin, events } = await createHttpFixture(t, database)
   const token = await loginCashier(origin)
 
+  const initialCallKey = randomUUID()
   const next = await requestJson(origin, '/api/v1/cashier/queue/next', {
     method: 'POST',
     token,
-    body: { windowId: 'window-other' },
+    body: { idempotencyKey: initialCallKey },
   })
   assert.equal(next.status, 200)
   assert.deepEqual(next.body, {
@@ -599,6 +773,8 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
     businessDate,
     status: 'serving',
     windowNumber: 2,
+    callAttempt: 1,
+    callId: database.callHistory[0].id,
   })
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 4).status, 'serving')
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 6).status, 'waiting')
@@ -611,6 +787,9 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
     {
       event: 'ticket:called',
       payload: {
+        ticketId: database.callHistory[0].ticketId,
+        callId: database.callHistory[0].id,
+        callAttempt: 1,
         ticketNumber: '004',
         businessDate,
         status: 'serving',
@@ -631,6 +810,48 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
     },
   ])
 
+  const idempotentRetry = await requestJson(origin, '/api/v1/cashier/queue/next', {
+    method: 'POST',
+    token,
+    body: { idempotencyKey: initialCallKey },
+  })
+  assert.equal(idempotentRetry.status, 200)
+  assert.equal(idempotentRetry.body.callId, next.body.callId)
+  assert.equal(database.callHistory.length, 1)
+
+  database.callCooldownSeconds = 5
+  const cooldownResponse = await requestJson(origin, '/api/v1/cashier/current/call', {
+    method: 'POST',
+    token,
+    body: { idempotencyKey: randomUUID() },
+  })
+  assert.equal(cooldownResponse.status, 429)
+  assert.equal(database.callHistory.length, 1)
+  database.callCooldownSeconds = 0
+
+  const secondCallKey = randomUUID()
+  for (const expectedAttempt of [2, 3]) {
+    const repeatedCall = await requestJson(origin, '/api/v1/cashier/current/call', {
+      method: 'POST',
+      token,
+      body: {
+        idempotencyKey: expectedAttempt === 2 ? secondCallKey : randomUUID(),
+      },
+    })
+    assert.equal(repeatedCall.status, 200)
+    assert.equal(repeatedCall.body.callAttempt, expectedAttempt)
+    if (expectedAttempt === 2) {
+      const retry = await requestJson(origin, '/api/v1/cashier/current/call', {
+        method: 'POST',
+        token,
+        body: { idempotencyKey: secondCallKey },
+      })
+      assert.equal(retry.status, 200)
+      assert.equal(retry.body.callId, repeatedCall.body.callId)
+      assert.equal(database.callHistory.length, 2)
+    }
+  }
+
   const completed = await requestJson(origin, '/api/v1/cashier/current/complete', {
     method: 'POST',
     token,
@@ -638,9 +859,18 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   assert.equal(completed.status, 200)
   assert.equal(completed.body.status, 'completed')
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 4).status, 'completed')
+  const finishedCallRetry = await requestJson(origin, '/api/v1/cashier/current/call', {
+    method: 'POST',
+    token,
+    body: { idempotencyKey: secondCallKey },
+  })
+  assert.equal(finishedCallRetry.status, 200)
+  assert.equal(finishedCallRetry.body.callAttempt, 2)
+  assert.equal(database.callHistory.length, 3)
   assert.deepEqual(events.at(-1), {
     event: 'ticket:completed',
     payload: {
+      ticketId: database.tickets.find(({ queue_number }) => queue_number === 4).id,
       ticketNumber: '004',
       businessDate,
       status: 'completed',
@@ -665,7 +895,35 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   assert.equal(duplicateCompletion.body.error.message, 'There is no current ticket')
 
   const skipTarget = database.tickets.find(({ queue_number }) => queue_number === 6)
-  Object.assign(skipTarget, { status: 'serving', window_id: database.window.id })
+  const nextForSkip = await requestJson(origin, '/api/v1/cashier/queue/next', {
+    method: 'POST',
+    token,
+    body: { idempotencyKey: randomUUID() },
+  })
+  assert.equal(nextForSkip.status, 200)
+  assert.equal(nextForSkip.body.ticketNumber, '006')
+  const skipCallKey = randomUUID()
+  for (const expectedAttempt of [2, 3]) {
+    const repeatedCall = await requestJson(origin, '/api/v1/cashier/current/call', {
+      method: 'POST',
+      token,
+      body: {
+        idempotencyKey: expectedAttempt === 2 ? skipCallKey : randomUUID(),
+      },
+    })
+    assert.equal(repeatedCall.status, 200)
+    assert.equal(repeatedCall.body.callAttempt, expectedAttempt)
+    if (expectedAttempt === 2) {
+      const retry = await requestJson(origin, '/api/v1/cashier/current/call', {
+        method: 'POST',
+        token,
+        body: { idempotencyKey: skipCallKey },
+      })
+      assert.equal(retry.status, 200)
+      assert.equal(retry.body.callId, repeatedCall.body.callId)
+      assert.equal(database.callHistory.length, 5)
+    }
+  }
   const skipped = await requestJson(origin, '/api/v1/cashier/current/skip', {
     method: 'POST',
     token,
@@ -676,6 +934,7 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   assert.deepEqual(events.at(-1), {
     event: 'ticket:skipped',
     payload: {
+      ticketId: skipTarget.id,
       ticketNumber: '006',
       businessDate,
       status: 'skipped',
@@ -729,6 +988,7 @@ test('HTTP Call Next selects today and leaves yesterday waiting tickets untouche
   const response = await requestJson(origin, '/api/v1/cashier/queue/next', {
     method: 'POST',
     token,
+    body: { idempotencyKey: randomUUID() },
   })
 
   assert.equal(response.status, 200)
@@ -748,6 +1008,7 @@ test('HTTP Call Next rejects an unavailable window without claiming a ticket', a
   const response = await requestJson(origin, '/api/v1/cashier/queue/next', {
     method: 'POST',
     token,
+    body: { idempotencyKey: randomUUID() },
   })
 
   assert.equal(response.status, 409)

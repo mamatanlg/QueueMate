@@ -11,6 +11,228 @@ const baseNavigationItems = [
   { id: 'reports', label: 'Reports' },
 ]
 
+function formatUptime(seconds) {
+  const totalMinutes = Math.floor(seconds / 60)
+  const days = Math.floor(totalMinutes / 1440)
+  const hours = Math.floor((totalMinutes % 1440) / 60)
+  const minutes = totalMinutes % 60
+  return days > 0 ? `${days}d ${hours}h ${minutes}m` : `${hours}h ${minutes}m`
+}
+
+function HealthStatus({ status }) {
+  const label = status ? status.replaceAll('_', ' ') : 'unknown'
+  return (
+    <span className={`admin-health-status admin-health-status--${status ?? 'unknown'}`}>
+      {label}
+    </span>
+  )
+}
+
+function SystemHealthPage({
+  health,
+  responseTime,
+  error,
+  onPairDisplay,
+  onRevokeDisplaySessions,
+}) {
+  const [pairingCode, setPairingCode] = useState('')
+  const [pairingBusy, setPairingBusy] = useState(false)
+  const [pairingMessage, setPairingMessage] = useState('')
+  const [pairingError, setPairingError] = useState('')
+  const windowStates = new Map(
+    (health?.cashierWindows ?? []).map((window) => [window.windowNumber, window]),
+  )
+
+  async function submitDisplayPairing(event) {
+    event.preventDefault()
+    setPairingBusy(true)
+    setPairingMessage('')
+    setPairingError('')
+    try {
+      await onPairDisplay(pairingCode)
+      setPairingCode('')
+      setPairingMessage('TV display paired. Its heartbeat should appear shortly.')
+    } catch (actionError) {
+      setPairingError(actionError.message)
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  async function revokeDisplaySessions() {
+    setPairingBusy(true)
+    setPairingMessage('')
+    setPairingError('')
+    try {
+      const count = await onRevokeDisplaySessions()
+      setPairingMessage(
+        `${count} display session${count === 1 ? '' : 's'} revoked. Pair the TV again to restore its heartbeat.`,
+      )
+    } catch (actionError) {
+      setPairingError(actionError.message)
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  return (
+    <section className="admin-health">
+      {error && <p className="admin-alert admin-alert--error" role="alert">{error}</p>}
+      {!health ? (
+        <p className="admin-loading" role="status">System health data is unavailable.</p>
+      ) : (
+        <>
+          <div className="admin-health__summary">
+            <div>
+              <span className="admin-eyebrow">CURRENT SYSTEM STATE</span>
+              <h2>Overall status <HealthStatus status={health.overallStatus} /></h2>
+            </div>
+            <span className="admin-health__checked">
+              Last checked {new Date(health.checkedAt).toLocaleString()}
+            </span>
+          </div>
+          <div className="admin-health__grid">
+            <article className="admin-health-card">
+              <span>BACKEND API</span>
+              <HealthStatus status={health.backend.status} />
+              <small>Response time: {responseTime === null ? '—' : `${responseTime} ms`}</small>
+              <small>Server uptime: {formatUptime(health.backend.uptimeSeconds)}</small>
+            </article>
+            <article className="admin-health-card">
+              <span>DATABASE</span>
+              <HealthStatus status={health.database.status} />
+              <small>Read-only connection check</small>
+            </article>
+            <article className="admin-health-card">
+              <span>PUBLIC TV DISPLAY</span>
+              <HealthStatus status={health.publicDisplay.status} />
+              <small>
+                Last heartbeat: {health.publicDisplay.lastHeartbeatAt
+                  ? new Date(health.publicDisplay.lastHeartbeatAt).toLocaleString()
+                  : 'No heartbeat recorded'}
+              </small>
+            </article>
+            <article className="admin-health-card">
+              <span>PUSH NOTIFICATIONS</span>
+              <HealthStatus status={health.pushNotifications.status} />
+              <small>
+                Delivered / failed in 24h: {health.pushNotifications.deliveredLast24Hours}
+                {' / '}{health.pushNotifications.failedLast24Hours}
+              </small>
+              <small>
+                Last confirmed delivery: {health.pushNotifications.lastDeliveredAt
+                  ? new Date(health.pushNotifications.lastDeliveredAt).toLocaleString()
+                  : 'No successful receipt recorded'}
+              </small>
+            </article>
+            <article className="admin-health-card">
+              <span>DAILY QUEUE ENTRY</span>
+              <HealthStatus status={health.dailyQueueEntry.status} />
+              <small>Manila business date: {health.dailyQueueEntry.businessDate}</small>
+              <small>Expires: {new Date(health.dailyQueueEntry.expiresAt).toLocaleString()}</small>
+            </article>
+            <article className="admin-health-card">
+              <span>QUEUE PROCESSING</span>
+              <HealthStatus status={health.queueProcessing.status} />
+              <small>Waiting: {health.queueProcessing.pendingTicketCount}</small>
+              <small>Serving: {health.queueProcessing.servingTicketCount}</small>
+            </article>
+            <article className="admin-health-card">
+              <span>DAILY QUEUE RESET</span>
+              <HealthStatus status="automatic" />
+              <small>Queue numbers roll over by Manila business date.</small>
+              <small>No reset job or last-run timestamp is configured.</small>
+            </article>
+          </div>
+          <section className="admin-panel admin-health__pairing">
+            <div className="admin-section-heading">
+              <div>
+                <span className="admin-eyebrow">PUBLIC TV AUTHORIZATION</span>
+                <h2>Pair the display</h2>
+              </div>
+            </div>
+            <p className="admin-data-note">
+              Enter the short-lived code shown on the public TV. Only this authenticated System Admin action can authorize its browser key.
+              Active display sessions: {health.publicDisplay.activeSessionCount}.
+            </p>
+            <form className="admin-health__pairing-form" onSubmit={submitDisplayPairing}>
+              <label>
+                TV pairing code
+                <input
+                  autoComplete="off"
+                  maxLength={8}
+                  onChange={(event) => setPairingCode(event.target.value.toUpperCase())}
+                  pattern="[A-HJ-NP-Z2-9]{8}"
+                  required
+                  value={pairingCode}
+                />
+              </label>
+              <button
+                className="admin-button admin-button--primary"
+                disabled={pairingBusy}
+                type="submit"
+              >
+                {pairingBusy ? 'Working…' : 'Authorize TV'}
+              </button>
+              <button
+                className="admin-button admin-button--secondary"
+                disabled={pairingBusy || health.publicDisplay.activeSessionCount === 0}
+                onClick={revokeDisplaySessions}
+                type="button"
+              >
+                Revoke display sessions
+              </button>
+            </form>
+            {pairingMessage && <p className="admin-inline-success" role="status">{pairingMessage}</p>}
+            {pairingError && <p className="admin-inline-error" role="alert">{pairingError}</p>}
+          </section>
+          <section className="admin-panel admin-health__windows">
+            <div className="admin-section-heading">
+              <div><span className="admin-eyebrow">LIVE DATABASE STATE</span><h2>Cashier windows</h2></div>
+            </div>
+            <div className="admin-health__window-grid">
+              {[1, 2, 3, 4].map((number) => {
+                const window = windowStates.get(number)
+                return (
+                  <article className="admin-health-card" key={number}>
+                    <span>WINDOW {number}</span>
+                    <HealthStatus status={window
+                      ? window.serving ? 'serving' : window.status
+                      : 'unknown'} />
+                    <small>{window ? 'State reported by the backend' : 'No window record found'}</small>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+          <section className="admin-panel admin-health__errors">
+            <div className="admin-section-heading">
+              <div><span className="admin-eyebrow">SANITIZED API FAILURES</span><h2>Recent system errors</h2></div>
+            </div>
+            {health.recentErrors.length ? (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead><tr><th>Time</th><th>Component</th><th>HTTP status</th><th>Error code</th></tr></thead>
+                  <tbody>
+                    {health.recentErrors.map((entry) => (
+                      <tr key={`${entry.occurredAt}-${entry.code}`}>
+                        <td>{new Date(entry.occurredAt).toLocaleString()}</td>
+                        <td>{entry.component}</td>
+                        <td>{entry.status}</td>
+                        <td><code>{entry.code}</code></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <p className="admin-empty">No recent API errors are recorded.</p>}
+          </section>
+        </>
+      )}
+    </section>
+  )
+}
+
 function initials(name) {
   return name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 }
@@ -259,13 +481,22 @@ export default function AdminDashboard() {
   const isSystemAdmin = session.role === 'system_admin'
   const navigationItems = [
     ...baseNavigationItems,
-    ...(isSystemAdmin ? [{ id: 'audit', label: 'Audit Logs' }] : []),
+    ...(isSystemAdmin
+      ? [
+          { id: 'health', label: 'System Health' },
+          { id: 'audit', label: 'Audit Logs' },
+        ]
+      : []),
   ]
   const [view, setView] = useState('overview')
   const [staffAccounts, setStaffAccounts] = useState([])
   const [windows, setWindows] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
   const [queueMonitor, setQueueMonitor] = useState(null)
+  const [systemHealth, setSystemHealth] = useState(null)
+  const [healthResponseTime, setHealthResponseTime] = useState(null)
+  const [healthError, setHealthError] = useState('')
+  const [healthLoading, setHealthLoading] = useState(false)
   const [loading, setLoading] = useState(true)
   const [dataLoaded, setDataLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -275,11 +506,50 @@ export default function AdminDashboard() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
+  const refreshSystemHealth = useCallback(async () => {
+    if (!isSystemAdmin) return
+    const startedAt = performance.now()
+    setHealthLoading(true)
+    setHealthError('')
+    try {
+      setSystemHealth(await request('/admin/system-health'))
+      setHealthResponseTime(Math.round(performance.now() - startedAt))
+    } catch (loadError) {
+      setHealthError(loadError.message)
+    } finally {
+      setHealthLoading(false)
+    }
+  }, [isSystemAdmin, request])
+
+  const pairPublicDisplay = useCallback(async (pairingCode) => {
+    await request('/admin/system-health/public-display/pairing', {
+      method: 'POST',
+      body: { pairingCode },
+    })
+    await refreshSystemHealth()
+  }, [refreshSystemHealth, request])
+
+  const revokeDisplaySessions = useCallback(async () => {
+    const result = await request('/admin/system-health/public-display/revoke', {
+      method: 'POST',
+    })
+    await refreshSystemHealth()
+    return result.revokedSessionCount
+  }, [refreshSystemHealth, request])
+
   const refresh = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const [staffResponse, windowResponse, auditResponse, queueResponse] = await Promise.all([
+      const healthRequest = isSystemAdmin
+        ? (async () => {
+            const startedAt = performance.now()
+            const response = await request('/admin/system-health')
+            setHealthResponseTime(Math.round(performance.now() - startedAt))
+            return response
+          })()
+        : Promise.resolve(null)
+      const [staffResponse, windowResponse, auditResponse, queueResponse, healthResponse] = await Promise.all([
         request('/admin/staff'),
         request('/admin/windows'),
         isSystemAdmin
@@ -288,11 +558,16 @@ export default function AdminDashboard() {
         isSystemAdmin
           ? request('/public/queue')
           : Promise.resolve(null),
+        healthRequest,
       ])
       setStaffAccounts(staffResponse.staff)
       setWindows(windowResponse.windows)
       setAuditLogs(auditResponse.auditLogs)
       setQueueMonitor(queueResponse)
+      setSystemHealth(healthResponse)
+      if (isSystemAdmin) {
+        setHealthError('')
+      }
       setDataLoaded(true)
     } catch (loadError) {
       if (loadError.status !== 401) setError(loadError.message)
@@ -303,7 +578,12 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     refresh()
-  }, [refresh])
+    if (!isSystemAdmin) return undefined
+    const healthTimer = window.setInterval(() => {
+      void refreshSystemHealth()
+    }, 30 * 1000)
+    return () => window.clearInterval(healthTimer)
+  }, [isSystemAdmin, refresh, refreshSystemHealth])
 
   const cashiers = useMemo(
     () => staffAccounts.filter((account) => account.role === 'cashier'),
@@ -504,11 +784,16 @@ export default function AdminDashboard() {
               <div><span>QueueMate</span><b>/</b><strong>{pageTitle}</strong></div>
               <button
                 className="admin-button admin-button--secondary"
-                disabled={loading}
-                onClick={refresh}
+                disabled={view === 'health' ? healthLoading : loading}
+                onClick={() => {
+                  if (view === 'health') void refreshSystemHealth()
+                  else void refresh()
+                }}
                 type="button"
               >
-                {loading ? 'Refreshing…' : 'Refresh data'}
+                {view === 'health'
+                  ? healthLoading ? 'Checking…' : 'Refresh health'
+                  : loading ? 'Refreshing…' : 'Refresh data'}
               </button>
             </header>
             <div className="admin-content">
@@ -523,6 +808,8 @@ export default function AdminDashboard() {
                         ? 'View staff roles and account status, and manage cashier accounts.'
                         : view === 'windows'
                           ? 'Manage availability and active cashier assignments for Windows 1–4.'
+                          : view === 'health'
+                            ? 'Live service health from backend checks and recorded system state.'
                           : 'Manage QueueMate access and counter assignments.'}
                   </p>
                 </div>
@@ -725,6 +1012,16 @@ export default function AdminDashboard() {
                   )}
 
                   {view === 'reports' && <ReportsPage />}
+
+                  {view === 'health' && isSystemAdmin && (
+                    <SystemHealthPage
+                      error={healthError}
+                      health={systemHealth}
+                      responseTime={healthResponseTime}
+                      onPairDisplay={pairPublicDisplay}
+                      onRevokeDisplaySessions={revokeDisplaySessions}
+                    />
+                  )}
 
                   {view === 'audit' && isSystemAdmin && (
                     <section className="admin-panel">

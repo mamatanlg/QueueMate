@@ -58,6 +58,7 @@ test('push tokens are validated and called message data is safe and complete', (
     alertType: 'called',
     ticketNumber: '001',
     windowNumber: 2,
+    callId: 'call-history-id-1',
   }, expoPushToken)
 
   assert.equal(message.to, expoPushToken)
@@ -69,6 +70,8 @@ test('push tokens are validated and called message data is safe and complete', (
     eventType: 'called',
     ticketNumber: '001',
     windowNumber: 2,
+    callId: 'call-history-id-1',
+    callAttempt: 1,
   })
   assert.equal(JSON.stringify(message).includes(ticketAccessToken), false)
 })
@@ -133,6 +136,8 @@ test('registration authenticates the ticket and dispatches its encrypted token t
   const notificationDatabase = createDatabase({
     transactionQuery(sql, values) {
       if (sql.includes('SELECT n.id, n.ticket_id')) {
+        assert.match(sql, /FROM queue_history h/)
+        assert.match(sql, /callAttempt/)
         assert.deepEqual(values, ['notification-1'])
         return {
           rows: [{
@@ -140,6 +145,7 @@ test('registration authenticates the ticket and dispatches its encrypted token t
             ticket_id: 'ticket-1',
             alert_type: 'called',
             queue_number: 1,
+            call_id: 'call-history-id-1',
             status: 'serving',
             window_number: 2,
           }],
@@ -212,6 +218,8 @@ test('registration authenticates the ticket and dispatches its encrypted token t
     eventType: 'called',
     ticketNumber: '001',
     windowNumber: 2,
+    callId: 'call-history-id-1',
+    callAttempt: 1,
   })
   assert.equal(JSON.stringify(message).includes(ticketAccessToken), false)
   assert.equal(

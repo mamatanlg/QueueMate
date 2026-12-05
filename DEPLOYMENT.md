@@ -107,6 +107,13 @@ credentials or connection details:
 - `GET /api/v1/health` — process health.
 - `GET /api/v1/health/database` — database connectivity.
 
+The `/display` page remains publicly viewable and keeps receiving real-time
+queue updates without an admin login. For trusted System Health heartbeats,
+the TV displays a short-lived pairing code. A System Admin authorizes that
+code in System Health; the display then proves possession of a non-exportable
+browser key when sending heartbeats. Unauthenticated Socket.IO heartbeat events
+are ignored. Pairing/session records can be revoked from System Health.
+
 Keep the backend at one instance until Socket.IO broadcasts are shared through
 a distributed adapter. Horizontal scaling without shared pub/sub can leave
 clients connected to different instances with inconsistent real-time updates.
@@ -138,6 +145,8 @@ migrations in this order:
 5. `004_system_admin_audit_logs.sql`
 6. `005_ticket_push_notifications.sql` — needed for remote push.
 7. `006_daily_queue_entry_codes.sql` — required for daily queue-entry code display and ticket validation.
+8. `007_queue_call_attempts_and_health.sql` — required for call tracking and System Health.
+9. `008_public_display_sessions.sql` — required for TV pairing and heartbeat validation.
 
 Do not blindly replay migrations against an existing populated database.
 Provision cashier/admin accounts only after the schema is reconciled, using the
@@ -160,6 +169,16 @@ For this feature, use this order:
 5. Deploy the updated TV/web frontend.
 6. Distribute the updated native app.
 7. Verify valid and invalid code issuance, TV QR retrieval, and cashier operations before considering the release complete.
+
+### Public TV heartbeat pairing
+
+Before deploying the heartbeat code, reconcile and manually apply
+`008_public_display_sessions.sql` after migration 007. Deploy the backend and
+web frontend, open `/display` on the TV, then enter its temporary pairing code
+in **System Admin → System Health**. The browser stores a non-exportable
+signing key locally; it does not receive or store an administrator token.
+Revoke display sessions from System Health before re-pairing a replaced or
+compromised TV.
 
 ## Expo Android and EAS
 

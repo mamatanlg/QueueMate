@@ -7,6 +7,7 @@ import { config } from './config/env.js'
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js'
 import { pool } from './db/pool.js'
 import { createApiRoutes } from './routes/index.js'
+import { recordSystemHealthError } from './services/system-health-service.js'
 
 export function createApp({
   database = pool,
@@ -14,6 +15,7 @@ export function createApp({
 } = {}) {
   const app = express()
 
+  app.set('database', database)
   app.set('trust proxy', config.trustProxyHops)
   app.disable('x-powered-by')
   app.use(helmet())
@@ -30,7 +32,19 @@ export function createApp({
   }))
   app.use('/api/v1', createApiRoutes({ database, sessionSecret }))
   app.use(notFoundHandler)
-  app.use(errorHandler)
+  app.use((error, request, response, next) => {
+    errorHandler(error, request, response, next)
+    const status = response.statusCode
+    const database = request.app.get('database')
+    if (status >= 500 && database) {
+      void recordSystemHealthError(database, error, status).catch((recordError) => {
+        console.error(
+          'System health error could not be recorded',
+          recordError.code ?? 'unknown',
+        )
+      })
+    }
+  })
 
   return app
 }

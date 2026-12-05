@@ -25,9 +25,16 @@ export function parseTicketAlertEvent(data) {
     ? 'near-turn'
     : data?.eventType === 'called'
       ? 'called'
-      : null
+      : ['completed', 'skipped'].includes(data?.eventType)
+        ? data.eventType
+        : null
   if (typeof data?.ticketId !== 'string' || !eventType) return null
-  return { ticketId: data.ticketId, eventType }
+  return {
+    ticketId: data.ticketId,
+    eventType,
+    eventId: data.callId
+      ?? (Number.isInteger(data.callAttempt) ? String(data.callAttempt) : null),
+  }
 }
 
 export function getTicketView(status) {
@@ -38,15 +45,21 @@ export function getTicketView(status) {
   return 'ticket'
 }
 
-export function claimAlertOnce(alertedEvents, ticketId, eventType) {
-  const eventKey = `${ticketId}:${eventType}`
+export function claimAlertOnce(alertedEvents, ticketId, eventType, eventId = null) {
+  const eventKey = `${ticketId}:${eventType}:${eventId ?? 'once'}`
   if (alertedEvents.has(eventKey)) return false
   alertedEvents.add(eventKey)
   return true
 }
 
-export function triggerAlertOnce(alertedEvents, ticketId, eventType, effects) {
-  if (!claimAlertOnce(alertedEvents, ticketId, eventType)) return false
+export function triggerAlertOnce(
+  alertedEvents,
+  ticketId,
+  eventType,
+  effects,
+  eventId = null,
+) {
+  if (!claimAlertOnce(alertedEvents, ticketId, eventType, eventId)) return false
   effects.playSound()
   effects.vibrate()
   return true

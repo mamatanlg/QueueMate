@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { HttpError } from '../middleware/http-error.js'
 import { withTransaction } from '../db/transaction.js'
 import { writeAuditLog } from './audit-service.js'
@@ -90,7 +90,8 @@ export async function issueTicket({
   const issued = await withTransaction(database, async (client) => {
     const typeResult = await client.query(
       `SELECT id, name FROM transaction_types
-       WHERE name = $1 AND is_active = true`,
+       WHERE name = $1 AND is_active = true
+         AND name IN ('SOA', 'Payment')`,
       [transactionType],
     )
     const type = typeResult.rows[0]
@@ -236,6 +237,20 @@ export async function getTicketStatus({ database, ticketId, accessToken }) {
                 AND waiting.status = 'waiting'
                 AND waiting.queue_number <= q.queue_number
             ) END AS queue_position,
+            CASE WHEN q.status = 'serving' THEN (
+              SELECT id
+              FROM queue_history
+              WHERE ticket_id = q.id AND action = 'called'
+              ORDER BY created_at DESC, id DESC
+              LIMIT 1
+            ) END AS call_id,
+            CASE WHEN q.status = 'serving' THEN (
+              SELECT (details->>'callAttempt')::integer
+              FROM queue_history
+              WHERE ticket_id = q.id AND action = 'called'
+              ORDER BY created_at DESC, id DESC
+              LIMIT 1
+            ) END AS call_attempt,
             (
               SELECT (setting_value #>> '{}')::integer
               FROM system_settings
@@ -261,6 +276,10 @@ export async function getTicketStatus({ database, ticketId, accessToken }) {
     skippedAt: ticket.skipped_at,
     queuePosition: ticket.queue_position,
     nearTurnOffset: ticket.near_turn_offset,
+    ...(ticket.call_id ? { callId: ticket.call_id } : {}),
+    ...(ticket.call_attempt === null || ticket.call_attempt === undefined
+      ? {}
+      : { callAttempt: ticket.call_attempt }),
     ...(ticket.window_number === null
       ? {}
       : { windowNumber: ticket.window_number }),
@@ -284,6 +303,8 @@ export async function getCashierWindow({ database, auth }) {
      )
      SELECT (SELECT day FROM business_day) AS business_date,
             w.window_number, w.window_name, w.availability_status,
+            COALESCE(call_state.call_attempts, 0) AS current_call_attempts,
+            COALESCE(call_state.cooldown_seconds, 0) AS call_cooldown_seconds,
             q.queue_number AS current_queue_number,
             q.business_date AS current_ticket_business_date,
             t.name AS current_transaction_type
@@ -291,6 +312,18 @@ export async function getCashierWindow({ database, auth }) {
      LEFT JOIN queue_tickets q
        ON q.window_id = w.id AND q.status = 'serving'
      LEFT JOIN transaction_types t ON t.id = q.transaction_type_id
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*)::integer AS call_attempts,
+              COALESCE(
+                GREATEST(
+                  0,
+                  CEIL(5 - EXTRACT(EPOCH FROM (NOW() - MAX(created_at))))
+                )::integer,
+                0
+              ) AS cooldown_seconds
+       FROM queue_history
+       WHERE ticket_id = q.id AND action = 'called'
+     ) call_state ON true
      WHERE w.id = $1 AND w.is_active = true`,
     [auth.assigned_window_id],
   )
@@ -312,6 +345,8 @@ export async function getCashierWindow({ database, auth }) {
         : formatQueueNumber(window.current_queue_number),
       currentTicketBusinessDate: window.current_ticket_business_date,
       currentTransactionType: window.current_transaction_type,
+      currentCallAttempts: window.current_call_attempts,
+      callCooldownSeconds: window.call_cooldown_seconds,
     },
   }
 }
@@ -393,7 +428,13 @@ export async function setWindowAvailability({
   }
 }
 
-export async function callNext({ database, auth, publicEvent }) {
+export async function callNext({
+  database,
+  auth,
+  idempotencyKey = randomUUID(),
+  legacyRequest = false,
+  publicEvent,
+}) {
   const call = await withTransaction(database, async (client) => {
     const assignedWindowId = await lockCashierWindow(client, auth)
     const windowResult = await client.query(
@@ -405,6 +446,69 @@ export async function callNext({ database, auth, publicEvent }) {
     )
     const window = windowResult.rows[0]
     if (!window) throw new HttpError(404, 'Assigned window not found')
+
+    const previousCall = await client.query(
+      `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+              t.name AS transaction_type, h.id AS call_id,
+              (h.details->>'callAttempt')::integer AS call_attempt
+       FROM queue_history h
+       JOIN queue_tickets q ON q.id = h.ticket_id
+       JOIN transaction_types t ON t.id = q.transaction_type_id
+       WHERE h.staff_id = $1 AND h.window_id = $2 AND h.action = 'called'
+         AND h.details->>'idempotencyKey' = $3
+       ORDER BY h.created_at DESC
+       LIMIT 1`,
+      [auth.staff_id, window.id, idempotencyKey],
+    )
+    if (previousCall.rows[0]) {
+      const previous = previousCall.rows[0]
+      return {
+        ticketId: previous.ticket_id,
+        callId: previous.call_id,
+        ticketNumber: formatQueueNumber(previous.queue_number),
+        transactionType: previous.transaction_type,
+        businessDate: previous.business_date,
+        status: 'serving',
+        windowNumber: window.window_number,
+        callAttempt: previous.call_attempt,
+        notifications: [],
+        replayed: true,
+      }
+    }
+
+    if (legacyRequest) {
+      const recentLegacyCall = await client.query(
+        `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+                t.name AS transaction_type, h.id AS call_id,
+                (h.details->>'callAttempt')::integer AS call_attempt
+         FROM queue_history h
+         JOIN queue_tickets q ON q.id = h.ticket_id
+         JOIN transaction_types t ON t.id = q.transaction_type_id
+         WHERE h.staff_id = $1 AND h.window_id = $2 AND h.action = 'called'
+           AND h.details->>'legacyCallOperation' = 'queue_next'
+           AND h.created_at >= NOW() - INTERVAL '5 seconds'
+           AND q.status = 'serving'
+         ORDER BY h.created_at DESC
+         LIMIT 1`,
+        [auth.staff_id, window.id],
+      )
+      if (recentLegacyCall.rows[0]) {
+        const previous = recentLegacyCall.rows[0]
+        return {
+          ticketId: previous.ticket_id,
+          callId: previous.call_id,
+          ticketNumber: formatQueueNumber(previous.queue_number),
+          transactionType: previous.transaction_type,
+          businessDate: previous.business_date,
+          status: 'serving',
+          windowNumber: window.window_number,
+          callAttempt: previous.call_attempt,
+          notifications: [],
+          replayed: true,
+        }
+      }
+    }
+
     if (window.availability_status !== 'available') {
       throw new HttpError(409, 'Window is unavailable')
     }
@@ -439,15 +543,21 @@ export async function callNext({ database, auth, publicEvent }) {
        WHERE id = $1`,
       [ticket.id, window.id],
     )
-    await client.query(
+    const callHistory = await client.query(
       `INSERT INTO queue_history
          (ticket_id, staff_id, window_id, action, previous_status, new_status, details)
-       VALUES ($1, $2, $3, 'called', 'waiting', 'serving', $4::jsonb)`,
+       VALUES ($1, $2, $3, 'called', 'waiting', 'serving', $4::jsonb)
+       RETURNING id`,
       [
         ticket.id,
         auth.staff_id,
         window.id,
-        JSON.stringify({ queueNumber: ticket.queue_number }),
+        JSON.stringify({
+          queueNumber: ticket.queue_number,
+          callAttempt: 1,
+          idempotencyKey,
+          ...(legacyRequest ? { legacyCallOperation: 'queue_next' } : {}),
+        }),
       ],
     )
     await writeAuditLog(client, {
@@ -488,29 +598,38 @@ export async function callNext({ database, auth, publicEvent }) {
 
     return {
       ticketNumber: formatQueueNumber(ticket.queue_number),
+      ticketId: ticket.id,
+      callId: callHistory.rows[0].id,
       transactionType: ticket.transaction_type,
       businessDate: ticket.business_date,
       status: 'serving',
       windowNumber: window.window_number,
+      callAttempt: 1,
       notifications,
+      replayed: false,
     }
   })
 
-  emit(publicEvent, 'ticket:called', {
-    ticketNumber: call.ticketNumber,
-    businessDate: call.businessDate,
-    status: call.status,
-    windowNumber: call.windowNumber,
-  })
-  for (const notification of call.notifications) {
-    emit(publicEvent, 'notification:created', {
-      ticketNumber: notification.ticketNumber,
-      alertType: notification.alertType,
+  if (!call.replayed) {
+    emit(publicEvent, 'ticket:called', {
+      ticketId: call.ticketId,
+      callId: call.callId,
+      callAttempt: call.callAttempt,
+      ticketNumber: call.ticketNumber,
+      businessDate: call.businessDate,
+      status: call.status,
+      windowNumber: call.windowNumber,
     })
-    scheduleExpoPushNotification({
-      database,
-      notificationId: notification.id,
-    })
+    for (const notification of call.notifications) {
+      emit(publicEvent, 'notification:created', {
+        ticketNumber: notification.ticketNumber,
+        alertType: notification.alertType,
+      })
+      scheduleExpoPushNotification({
+        database,
+        notificationId: notification.id,
+      })
+    }
   }
 
   return {
@@ -519,6 +638,213 @@ export async function callNext({ database, auth, publicEvent }) {
     businessDate: call.businessDate,
     status: call.status,
     windowNumber: call.windowNumber,
+    callAttempt: call.callAttempt,
+    callId: call.callId,
+  }
+}
+
+export async function repeatCurrentCall({
+  database,
+  auth,
+  idempotencyKey = randomUUID(),
+  legacyRequest = false,
+  publicEvent,
+}) {
+  const call = await withTransaction(database, async (client) => {
+    const assignedWindowId = await lockCashierWindow(client, auth)
+    const windowResult = await client.query(
+      `SELECT id, window_number
+       FROM cashier_windows
+       WHERE id = $1 AND is_active = true
+       FOR UPDATE`,
+      [assignedWindowId],
+    )
+    const window = windowResult.rows[0]
+    if (!window) throw new HttpError(404, 'Assigned window not found')
+
+    const previousCall = await client.query(
+      `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+              t.name AS transaction_type, h.id AS call_id,
+              (h.details->>'callAttempt')::integer AS call_attempt
+       FROM queue_history h
+       JOIN queue_tickets q ON q.id = h.ticket_id
+       JOIN transaction_types t ON t.id = q.transaction_type_id
+       WHERE h.staff_id = $1 AND h.window_id = $2 AND h.action = 'called'
+         AND h.details->>'idempotencyKey' = $3
+       ORDER BY h.created_at DESC
+       LIMIT 1`,
+      [auth.staff_id, window.id, idempotencyKey],
+    )
+    if (previousCall.rows[0]) {
+      const previous = previousCall.rows[0]
+      return {
+        ticketId: previous.ticket_id,
+        callId: previous.call_id,
+        ticketNumber: formatQueueNumber(previous.queue_number),
+        transactionType: previous.transaction_type,
+        businessDate: previous.business_date,
+        status: 'serving',
+        windowNumber: window.window_number,
+        callAttempt: previous.call_attempt,
+        notificationId: null,
+        replayed: true,
+      }
+    }
+
+    const currentResult = await client.query(
+      `SELECT q.id, q.business_date, q.queue_number,
+              (NOW() AT TIME ZONE 'Asia/Manila')::date AS current_business_date,
+              t.name AS transaction_type
+       FROM queue_tickets q
+       JOIN transaction_types t ON t.id = q.transaction_type_id
+       WHERE q.window_id = $1 AND q.status = 'serving'
+       FOR UPDATE OF q`,
+      [window.id],
+    )
+    const ticket = currentResult.rows[0]
+    if (!ticket) throw new HttpError(409, 'There is no current ticket')
+    if (String(ticket.business_date) !== String(ticket.current_business_date)) {
+      throw new HttpError(409, 'Previous-business-date tickets cannot be called')
+    }
+
+    if (legacyRequest) {
+      const recentLegacyCall = await client.query(
+        `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+                t.name AS transaction_type, h.id AS call_id,
+                (h.details->>'callAttempt')::integer AS call_attempt
+         FROM queue_history h
+         JOIN queue_tickets q ON q.id = h.ticket_id
+         JOIN transaction_types t ON t.id = q.transaction_type_id
+         WHERE h.staff_id = $1 AND h.window_id = $2 AND h.ticket_id = $3
+           AND h.action = 'called'
+           AND h.details->>'legacyCallOperation' = 'repeat_current'
+           AND h.created_at >= NOW() - INTERVAL '5 seconds'
+           AND q.status = 'serving'
+         ORDER BY h.created_at DESC
+         LIMIT 1`,
+        [auth.staff_id, window.id, ticket.id],
+      )
+      if (recentLegacyCall.rows[0]) {
+        const previous = recentLegacyCall.rows[0]
+        return {
+          ticketId: previous.ticket_id,
+          callId: previous.call_id,
+          ticketNumber: formatQueueNumber(previous.queue_number),
+          transactionType: previous.transaction_type,
+          businessDate: previous.business_date,
+          status: 'serving',
+          windowNumber: window.window_number,
+          callAttempt: previous.call_attempt,
+          notificationId: null,
+          replayed: true,
+        }
+      }
+    }
+
+    const historyResult = await client.query(
+      `SELECT COUNT(*)::integer AS call_attempts,
+              COALESCE(
+                GREATEST(
+                  0,
+                  CEIL(5 - EXTRACT(EPOCH FROM (NOW() - MAX(created_at))))
+                )::integer,
+                0
+              ) AS cooldown_seconds
+       FROM queue_history
+       WHERE ticket_id = $1 AND action = 'called'`,
+      [ticket.id],
+    )
+    const history = historyResult.rows[0]
+    if (history.call_attempts >= 3) {
+      throw new HttpError(409, 'The ticket has reached the three-call limit')
+    }
+    if (history.cooldown_seconds > 0) {
+      throw new HttpError(429, 'Please wait before calling this ticket again')
+    }
+
+    const callAttempt = history.call_attempts + 1
+    const alertType = callAttempt === 2 ? 'called_repeat' : 'called_final'
+    const callHistory = await client.query(
+      `INSERT INTO queue_history
+         (ticket_id, staff_id, window_id, action, previous_status, new_status, details)
+       VALUES ($1, $2, $3, 'called', 'serving', 'serving', $4::jsonb)
+       RETURNING id`,
+      [
+        ticket.id,
+        auth.staff_id,
+        window.id,
+        JSON.stringify({
+          queueNumber: ticket.queue_number,
+          callAttempt,
+          idempotencyKey,
+          ...(legacyRequest ? { legacyCallOperation: 'repeat_current' } : {}),
+        }),
+      ],
+    )
+    await client.query(
+      'UPDATE queue_tickets SET called_at = NOW() WHERE id = $1',
+      [ticket.id],
+    )
+    await writeAuditLog(client, {
+      actor: auth,
+      action: 'queue.ticket.recalled',
+      affectedTable: 'queue_tickets',
+      affectedRecordId: ticket.id,
+      details: {
+        queueNumber: ticket.queue_number,
+        businessDate: ticket.business_date,
+        callAttempt,
+        windowNumber: window.window_number,
+      },
+    })
+    const notification = await client.query(
+      `INSERT INTO notifications (ticket_id, alert_type)
+       VALUES ($1, $2)
+       ON CONFLICT (ticket_id, alert_type) DO NOTHING
+       RETURNING id`,
+      [ticket.id, alertType],
+    )
+
+    return {
+      ticketId: ticket.id,
+      callId: callHistory.rows[0].id,
+      ticketNumber: formatQueueNumber(ticket.queue_number),
+      transactionType: ticket.transaction_type,
+      businessDate: ticket.business_date,
+      status: 'serving',
+      windowNumber: window.window_number,
+      callAttempt,
+      notificationId: notification.rows[0]?.id ?? null,
+      replayed: false,
+    }
+  })
+
+  if (!call.replayed) {
+    emit(publicEvent, 'ticket:called', {
+      ticketId: call.ticketId,
+      callId: call.callId,
+      callAttempt: call.callAttempt,
+      ticketNumber: call.ticketNumber,
+      businessDate: call.businessDate,
+      status: call.status,
+      windowNumber: call.windowNumber,
+    })
+    if (call.notificationId) {
+      scheduleExpoPushNotification({
+        database,
+        notificationId: call.notificationId,
+      })
+    }
+  }
+
+  return {
+    ticketNumber: call.ticketNumber,
+    transactionType: call.transactionType,
+    businessDate: call.businessDate,
+    status: call.status,
+    windowNumber: call.windowNumber,
+    callAttempt: call.callAttempt,
+    callId: call.callId,
   }
 }
 
@@ -558,6 +884,37 @@ export async function finishCurrentTicket({
     }
 
     const status = action === 'completed' ? 'completed' : 'skipped'
+    if (status === 'skipped') {
+      const attempts = await client.query(
+        `SELECT COUNT(*)::integer AS call_attempts
+         FROM queue_history
+         WHERE ticket_id = $1 AND action = 'called'`,
+        [current.id],
+      )
+      if (attempts.rows[0].call_attempts < 3) {
+        throw new HttpError(409, 'A ticket can be skipped after three call attempts')
+      }
+    }
+
+    const subscriptionResult = await client.query(
+      `SELECT id
+       FROM ticket_push_subscriptions
+       WHERE ticket_id = $1 AND is_active = true
+       LIMIT 1`,
+      [current.id],
+    )
+    let notificationId = null
+    if (subscriptionResult.rows.length > 0) {
+      const notification = await client.query(
+        `INSERT INTO notifications (ticket_id, alert_type)
+         VALUES ($1, $2)
+         ON CONFLICT (ticket_id, alert_type) DO NOTHING
+         RETURNING id`,
+        [current.id, status],
+      )
+      notificationId = notification.rows[0]?.id ?? null
+    }
+
     const timestamp = action === 'completed' ? 'completed_at' : 'skipped_at'
     await client.query(
       `UPDATE queue_tickets
@@ -589,18 +946,32 @@ export async function finishCurrentTicket({
       },
     })
     return {
+      ticketId: current.id,
       ticketNumber: formatQueueNumber(current.queue_number),
       businessDate: current.business_date,
       status,
       windowNumber: window.window_number,
+      notificationId,
     }
   })
 
   emit(publicEvent, `ticket:${ticket.status}`, {
+    ticketId: ticket.ticketId,
     ticketNumber: ticket.ticketNumber,
     businessDate: ticket.businessDate,
     status: ticket.status,
     windowNumber: ticket.windowNumber,
   })
-  return ticket
+  if (ticket.notificationId) {
+    scheduleExpoPushNotification({
+      database,
+      notificationId: ticket.notificationId,
+    })
+  }
+  return {
+    ticketNumber: ticket.ticketNumber,
+    businessDate: ticket.businessDate,
+    status: ticket.status,
+    windowNumber: ticket.windowNumber,
+  }
 }

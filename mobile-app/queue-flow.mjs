@@ -18,8 +18,8 @@ export function getTerminalTicketPresentation(ticket) {
   if (ticket?.status === 'completed') {
     return {
       status: 'completed',
-      title: 'Transaction completed successfully!',
-      description: `Ticket ${ticket.ticketNumber} has been completed by the cashier.`,
+      title: 'Queue service complete',
+      description: `Ticket ${ticket.ticketNumber} has been completed by the cashier. No financial transaction is implied by this queue status.`,
       actionLabel: 'DONE',
     }
   }

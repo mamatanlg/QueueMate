@@ -1,3 +1,6 @@
+-- Execution order: apply 005 before 007 and 008; apply 006 before 007 if pending.
+BEGIN;
+
 -- Add private, ticket-scoped Expo push registrations and delivery receipts.
 CREATE TABLE public.ticket_push_subscriptions (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -63,7 +66,7 @@ CREATE INDEX notification_push_deliveries_receipts_idx
 
 ALTER TABLE public.notification_push_deliveries ENABLE ROW LEVEL SECURITY;
 
-CREATE FUNCTION public.deactivate_ticket_push_subscriptions_on_terminal()
+CREATE OR REPLACE FUNCTION public.deactivate_ticket_push_subscriptions_on_terminal()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -88,7 +91,12 @@ BEGIN
 END;
 $function$;
 
+DROP TRIGGER IF EXISTS queue_tickets_deactivate_push_subscriptions
+  ON public.queue_tickets;
+
 CREATE TRIGGER queue_tickets_deactivate_push_subscriptions
   AFTER UPDATE OF status ON public.queue_tickets
   FOR EACH ROW
   EXECUTE FUNCTION public.deactivate_ticket_push_subscriptions_on_terminal();
+
+COMMIT;

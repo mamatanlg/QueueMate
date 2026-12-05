@@ -14,7 +14,7 @@ export function createInitialQueue() {
   return [
     { id: 'ticket-1043', number: '043', type: 'Payment', issuedAt: '09:42 AM' },
     { id: 'ticket-1044', number: '044', type: 'SOA', issuedAt: '09:45 AM' },
-    { id: 'ticket-1045', number: '045', type: 'Other Transactions', issuedAt: '09:48 AM' },
+    { id: 'ticket-1045', number: '045', type: 'Payment', issuedAt: '09:48 AM' },
     { id: 'ticket-1046', number: '046', type: 'Payment', issuedAt: '09:51 AM' },
     { id: 'ticket-1047', number: '047', type: 'SOA', issuedAt: '09:54 AM' },
   ]

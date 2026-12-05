@@ -18,6 +18,14 @@ const ticketPushMigrationUrl = new URL(
   '../../database/migrations/005_ticket_push_notifications.sql',
   import.meta.url,
 )
+const queueHealthMigrationUrl = new URL(
+  '../../database/migrations/007_queue_call_attempts_and_health.sql',
+  import.meta.url,
+)
+const publicDisplaySessionMigrationUrl = new URL(
+  '../../database/migrations/008_public_display_sessions.sql',
+  import.meta.url,
+)
 
 test('active cashier assignment migration guards conflicts and preserves historical rows', async () => {
   const migration = await readFile(migrationUrl, 'utf8')
@@ -72,8 +80,44 @@ test('ticket push migration scopes registrations and deactivates them on termina
   assert.match(migration, /NEW\.status IN \('completed', 'skipped', 'expired'\)/)
   assert.match(migration, /SET is_active = false/)
   assert.match(migration, /delivery_status IN \('pending', 'sending'\)/)
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.deactivate_ticket_push_subscriptions_on_terminal/)
+  assert.match(migration, /DROP TRIGGER IF EXISTS queue_tickets_deactivate_push_subscriptions/)
   assert.doesNotMatch(
-    migration.split('CREATE FUNCTION')[0],
+    migration.split('CREATE OR REPLACE FUNCTION')[0],
     /^\s*(INSERT|UPDATE|DELETE)\s+/im,
+  )
+})
+
+test('queue call and health migration adds metadata without changing queue data', async () => {
+  const migration = await readFile(queueHealthMigrationUrl, 'utf8')
+
+  assert.match(migration, /ALTER TABLE public\.notifications\s+DROP CONSTRAINT IF EXISTS notifications_alert_type_check/)
+  assert.match(migration, /'called_repeat'[\s\S]*'called_final'[\s\S]*'completed'[\s\S]*'skipped'/)
+  assert.match(migration, /CREATE TABLE public\.system_health_heartbeats/)
+  assert.match(migration, /CREATE TABLE public\.system_health_errors/)
+  assert.match(migration, /ENABLE ROW LEVEL SECURITY/g)
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.deactivate_ticket_push_subscriptions_on_terminal/)
+  assert.doesNotMatch(migration, /ALTER TABLE public\.(?:queue_tickets|queue_history|daily_queue_counters|staff)/i)
+  assert.doesNotMatch(migration, /\b(?:TRUNCATE|DELETE FROM)\s+public\.(?:queue_tickets|queue_history|daily_queue_counters|staff)/i)
+  assert.doesNotMatch(
+    migration.split('CREATE OR REPLACE FUNCTION')[0],
+    /^\s*(INSERT|UPDATE|DELETE)\s+/im,
+  )
+})
+
+test('public display session migration is additive and stores only session proofs', async () => {
+  const migration = await readFile(publicDisplaySessionMigrationUrl, 'utf8')
+
+  assert.match(migration, /CREATE TABLE public\.public_display_sessions/)
+  assert.match(migration, /pairing_code_hash char\(64\)/)
+  assert.match(migration, /public_key jsonb NOT NULL/)
+  assert.match(migration, /heartbeat_nonce_hash char\(64\)/)
+  assert.match(migration, /status IN \('pending', 'active', 'revoked'\)/)
+  assert.match(migration, /CREATE UNIQUE INDEX public_display_sessions_pending_pairing_code_idx/)
+  assert.match(migration, /ENABLE ROW LEVEL SECURITY/)
+  assert.doesNotMatch(migration, /^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\s+/im)
+  assert.doesNotMatch(
+    migration,
+    /\b(?:queue_tickets|queue_history|daily_queue_counters|staff|notifications)\b/i,
   )
 })

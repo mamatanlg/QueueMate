@@ -1,5 +1,3 @@
-import { createInitialQueue, initialCurrentTicket } from '../Cashier/cashierMockData'
-
 export const displayWindows = [
   { number: 1, status: 'Available', ticket: '042' },
   { number: 2, status: 'Available', ticket: '039' },
@@ -9,6 +7,4 @@ export const displayWindows = [
 
 export const latestQueueNumber = '047'
 
-export const mobileTransactionTypes = [
-  ...new Set([initialCurrentTicket.type, ...createInitialQueue().map((ticket) => ticket.type)]),
-]
+export const mobileTransactionTypes = ['SOA', 'Payment']

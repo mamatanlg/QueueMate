@@ -196,6 +196,8 @@ function CashierDashboard() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [now, setNow] = useState(() => new Date())
+  const [callCooldownUntil, setCallCooldownUntil] = useState(0)
+  const [callCooldownSeconds, setCallCooldownSeconds] = useState(0)
 
   const refresh = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true)
@@ -203,6 +205,9 @@ function CashierDashboard() {
     try {
       const currentAccount = await request('/cashier/me')
       setAccount(currentAccount)
+      setCallCooldownUntil(
+        Date.now() + (currentAccount.window?.callCooldownSeconds ?? 0) * 1000,
+      )
       if (!currentAccount.window) {
         const available = await request('/cashier/windows/available')
         setAvailableWindows(available.windows)
@@ -255,6 +260,16 @@ function CashierDashboard() {
     }
   }, [refresh])
 
+  useEffect(() => {
+    const updateCooldown = () => setCallCooldownSeconds(Math.max(
+      0,
+      Math.ceil((callCooldownUntil - Date.now()) / 1000),
+    ))
+    updateCooldown()
+    const timer = window.setInterval(updateCooldown, 250)
+    return () => window.clearInterval(timer)
+  }, [callCooldownUntil])
+
   const windowInfo = account?.window
   const cashier = account?.cashier ?? session.profile
   const available = windowInfo?.status === 'available'
@@ -262,6 +277,7 @@ function CashierDashboard() {
     ? {
         number: windowInfo.currentTicketNumber,
         type: windowInfo.currentTransactionType ?? 'Transaction',
+        callAttempts: windowInfo.currentCallAttempts ?? 0,
       }
     : null
   const currentTicketIsToday = Boolean(
@@ -289,17 +305,22 @@ function CashierDashboard() {
     window.setTimeout(() => setNotice(''), 3200)
   }
 
-  async function runTicketAction(path, action) {
+  async function runTicketAction(path, action, body) {
     setPending(true)
     setError('')
     try {
-      const result = await request(path, { method: 'POST' })
+      const result = await request(path, { method: 'POST', ...(body ? { body } : {}) })
+      if (path.endsWith('/call') || path.endsWith('/queue/next')) {
+        setCallCooldownUntil(Date.now() + 5000)
+        action = `Call attempt ${result.callAttempt}`
+      }
       recordActivity(action, {
         number: result.ticketNumber,
         type: result.transactionType ?? currentTicket?.type ?? 'Transaction',
       })
       await refresh(false)
     } catch (actionError) {
+      if (actionError.status === 429) setCallCooldownUntil(Date.now() + 5000)
       if (actionError.status !== 401) setError(actionError.message)
     } finally {
       setPending(false)
@@ -591,7 +612,11 @@ function CashierDashboard() {
                           This ticket is not from today. Its status cannot be changed here; request an administrator to resolve it.
                         </p>
                       ) : (
-                        <div className="cashier-current-actions">
+                        <>
+                          <p className="cashier-call-attempts">
+                            CALL ATTEMPTS: {currentTicket.callAttempts} / 3
+                          </p>
+                          <div className="cashier-current-actions">
                           <button
                             className="cashier-button cashier-button--complete"
                             type="button"
@@ -604,11 +629,12 @@ function CashierDashboard() {
                             className="cashier-button cashier-button--skip"
                             type="button"
                             onClick={() => runTicketAction('/cashier/current/skip', 'Skipped')}
-                            disabled={pending || !currentTicketIsToday}
+                            disabled={pending || !currentTicketIsToday || currentTicket.callAttempts < 3}
                           >
                             Skip
                           </button>
-                        </div>
+                          </div>
+                        </>
                       )}
                     </>
                   ) : (
@@ -621,13 +647,29 @@ function CashierDashboard() {
                   <button
                     className="cashier-button cashier-button--primary cashier-call-next"
                     type="button"
-                    onClick={() => runTicketAction('/cashier/queue/next', 'Called')}
-                    disabled={!available || Boolean(currentTicket) || waiting.length === 0 || pending || loading}
+                    onClick={() => runTicketAction(
+                      currentTicket ? '/cashier/current/call' : '/cashier/queue/next',
+                      'Called',
+                      { idempotencyKey: crypto.randomUUID() },
+                    )}
+                    disabled={pending || loading || (currentTicket
+                      ? !currentTicketIsToday
+                        || currentTicket.callAttempts >= 3
+                        || callCooldownSeconds > 0
+                      : !available || waiting.length === 0)}
                   >
-                    <Icon name="arrow" size={18} /> Call next ticket
+                    <Icon name="bell" size={18} /> CALL / NOTIFY STUDENT
                   </button>
-                  {!available && <p className="cashier-action-hint">Mark this window available before calling the next ticket.</p>}
-                  {available && !currentTicket && waiting.length === 0 && <p className="cashier-action-hint">There are no waiting tickets today.</p>}
+                  {currentTicket && currentTicket.callAttempts < 3 && callCooldownSeconds > 0 && (
+                    <p className="cashier-action-hint" role="status">
+                      Next call available in {callCooldownSeconds} seconds.
+                    </p>
+                  )}
+                  {currentTicket && currentTicket.callAttempts >= 3 && (
+                    <p className="cashier-action-hint">Three calls completed. You may now skip the ticket if needed.</p>
+                  )}
+                  {!currentTicket && !available && <p className="cashier-action-hint">Mark this window available before calling the next ticket.</p>}
+                  {!currentTicket && available && waiting.length === 0 && <p className="cashier-action-hint">There are no waiting tickets today.</p>}
                 </section>
 
                 <section className="cashier-queue-card">

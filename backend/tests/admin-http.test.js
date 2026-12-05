@@ -70,6 +70,26 @@ class AdminHttpDatabase {
     this.sessions = new Map()
     this.tickets = []
     this.calls = []
+    this.databaseRoleRows = [
+      {
+        current_user: 'queuemate_backend',
+        rolbypassrls: false,
+        migration: '005',
+        table_name: 'queue_tickets',
+        table_exists: true,
+        owner: 'queue_owner',
+        owned_by_current_user: false,
+      },
+      {
+        current_user: 'queuemate_backend',
+        rolbypassrls: false,
+        migration: '008',
+        table_name: 'public_display_sessions',
+        table_exists: false,
+        owner: null,
+        owned_by_current_user: false,
+      },
+    ]
     this.snapshot = null
     this.insertFailure = null
     this.staffListFailure = null
@@ -104,6 +124,40 @@ class AdminHttpDatabase {
   async query(sql, values = []) {
     this.calls.push({ sql, values })
 
+    if (sql.includes('WITH required_tables(migration, table_name)')) {
+      return { rows: this.databaseRoleRows }
+    }
+    if (sql.includes('SELECT 1 AS connected')) return { rows: [{ connected: 1 }] }
+    if (sql.includes('WITH business_day AS')) {
+      return {
+        rows: [{
+          business_date: '2026-11-13',
+          expires_at: '2026-11-13T16:00:00.000Z',
+          daily_code_available: true,
+          pending_ticket_count: 0,
+          serving_ticket_count: 0,
+          windows: [],
+        }],
+      }
+    }
+    if (sql.includes('FROM system_health_heartbeats')) return { rows: [] }
+    if (sql.includes('FROM public_display_sessions')) {
+      return { rows: [{ active_session_count: 0, last_seen_at: null }] }
+    }
+    if (sql.includes("SET status = 'active'") && sql.includes('public_display_sessions')) {
+      return { rows: [{ id: randomUUID() }] }
+    }
+    if (sql.includes('UPDATE public_display_sessions')) return { rows: [] }
+    if (sql.includes('FROM notification_push_deliveries')) {
+      return {
+        rows: [{
+          delivered_last_24_hours: 0,
+          failed_last_24_hours: 0,
+          last_delivered_at: null,
+        }],
+      }
+    }
+    if (sql.includes('FROM system_health_errors')) return { rows: [] }
     if (sql.includes('INSERT INTO audit_logs')) return { rows: [] }
     if (sql.includes('FROM audit_logs')) return { rows: [] }
 
@@ -487,6 +541,97 @@ test('System Admin can use admin endpoints and audit logs while Admin cannot rea
   })
   assert.equal(audit.status, 200)
   assert.deepEqual(audit.body, { auditLogs: [] })
+
+  const adminHealth = await requestJson(server.origin, '/api/v1/admin/system-health', {
+    token: adminToken(database),
+  })
+  assert.equal(adminHealth.status, 403)
+
+  const health = await requestJson(server.origin, '/api/v1/admin/system-health', {
+    token: systemAdmin,
+  })
+  assert.equal(health.status, 200)
+  assert.equal(health.body.backend.status, 'online')
+  assert.deepEqual(health.body.recentErrors, [])
+
+  const unauthenticatedPairing = await requestJson(
+    server.origin,
+    '/api/v1/admin/system-health/public-display/pairing',
+    { method: 'POST' },
+  )
+  assert.equal(unauthenticatedPairing.status, 401)
+
+  const regularAdminPairing = await requestJson(
+    server.origin,
+    '/api/v1/admin/system-health/public-display/pairing',
+    { method: 'POST', token: adminToken(database), body: { pairingCode: 'ABCD2345' } },
+  )
+  assert.equal(regularAdminPairing.status, 403)
+
+  const authorizedPairing = await requestJson(
+    server.origin,
+    '/api/v1/admin/system-health/public-display/pairing',
+    { method: 'POST', token: systemAdmin, body: { pairingCode: 'ABCD2345' } },
+  )
+  assert.equal(authorizedPairing.status, 200)
+  assert.deepEqual(authorizedPairing.body, { paired: true })
+  assert.ok(database.calls.some(({ sql, values }) => (
+    sql.includes("SET status = 'active'")
+    && sql.includes('public_display_sessions')
+    && values[0] !== 'ABCD2345'
+  )))
+})
+
+test('database role diagnostic is read-only and restricted to System Admin', async (t) => {
+  const database = new AdminHttpDatabase()
+  database.staff.push(makeStaff({
+    username: 'sysadmin1',
+    displayName: 'System Admin One',
+    role: 'system_admin',
+  }))
+  const server = await startTestServer(database)
+  t.after(() => server.close())
+  const path = '/api/v1/admin/system-health/database-role-diagnostic'
+
+  const unauthenticated = await requestJson(server.origin, path)
+  assert.equal(unauthenticated.status, 401)
+
+  const admin = await requestJson(server.origin, path, {
+    token: adminToken(database),
+  })
+  assert.equal(admin.status, 403)
+
+  const systemAdmin = await requestJson(server.origin, path, {
+    token: sessionToken(database, 'sysadmin1'),
+  })
+  assert.equal(systemAdmin.status, 200)
+  assert.deepEqual(systemAdmin.body, {
+    currentUser: 'queuemate_backend',
+    rolbypassrls: false,
+    tables: [
+      {
+        migration: '005',
+        table: 'queue_tickets',
+        exists: true,
+        owner: 'queue_owner',
+        ownedByCurrentUser: false,
+      },
+      {
+        migration: '008',
+        table: 'public_display_sessions',
+        exists: false,
+        owner: null,
+        ownedByCurrentUser: false,
+      },
+    ],
+  })
+  const diagnosticQuery = database.calls.find(({ sql }) => (
+    sql.includes('WITH required_tables(migration, table_name)')
+  ))
+  assert.ok(diagnosticQuery)
+  assert.match(diagnosticQuery.sql, /FROM pg_roles/)
+  assert.doesNotMatch(diagnosticQuery.sql, /\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i)
+  assert.deepEqual(diagnosticQuery.values, [])
 })
 
 test('admin can change window availability but cashiers cannot use the admin endpoint', async (t) => {
@@ -739,10 +884,13 @@ test('cashier creation reports the missing flexible-assignment migration', async
   assert.equal(response.status, 503)
   assert.match(response.body.error.message, /migrations 002 and 003/)
   assert.doesNotMatch(response.body.error.message, /database details/)
-  assert.deepEqual(logs, [[
-    'Cashier assignment schema blocks an unassigned account',
-    { code: '23514', constraint: 'staff_window_role_check' },
-  ]])
+  assert.deepEqual(logs, [
+    [
+      'Cashier assignment schema blocks an unassigned account',
+      { code: '23514', constraint: 'staff_window_role_check' },
+    ],
+    ['System health error could not be recorded', 'unknown'],
+  ])
   assert.equal(database.staff.length, 3)
 })
 
@@ -796,16 +944,19 @@ test('database read failures return service unavailable and log safe diagnostics
     'A database operation failed. Please try again; contact an administrator if it continues.',
   )
   assert.doesNotMatch(JSON.stringify(response.body), /private database message|password_hash/)
-  assert.deepEqual(logs, [[
-    'Database operation failed',
-    {
-      name: 'Error',
-      code: '08006',
-      constraint: 'staff_read_constraint',
-      table: 'staff',
-      column: 'password_hash',
-    },
-  ]])
+  assert.deepEqual(logs, [
+    [
+      'Database operation failed',
+      {
+        name: 'Error',
+        code: '08006',
+        constraint: 'staff_read_constraint',
+        table: 'staff',
+        column: 'password_hash',
+      },
+    ],
+    ['System health error could not be recorded', 'unknown'],
+  ])
 })
 
 test('admin can update cashier details and reassign to an unoccupied window', async (t) => {

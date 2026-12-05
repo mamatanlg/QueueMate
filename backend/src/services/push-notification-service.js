@@ -8,6 +8,7 @@ import { config } from '../config/env.js'
 import { HttpError } from '../middleware/http-error.js'
 import { withTransaction } from '../db/transaction.js'
 import { hashTicketAccessToken } from './ticket-token.js'
+import { recordHealthHeartbeat } from './system-health-service.js'
 
 const expoPushUrl = 'https://exp.host/--/api/v2/push/send'
 const expoReceiptsUrl = 'https://exp.host/--/api/v2/push/getReceipts'
@@ -29,6 +30,30 @@ const alertSettings = {
     sound: 'called.wav',
     title: 'QueueMate - Your Number Is Being Called!',
   },
+  called_repeat: {
+    channelId: 'queuemate-called-v1',
+    sound: 'called.wav',
+    title: 'QueueMate - Your Number Is Being Called!',
+  },
+  called_final: {
+    channelId: 'queuemate-called-v1',
+    sound: 'called.wav',
+    title: 'QueueMate - Final Queue Call',
+  },
+  completed: {
+    channelId: 'queuemate-called-v1',
+    sound: 'called.wav',
+    title: 'QueueMate - Queue Service Complete',
+  },
+  skipped: {
+    channelId: 'queuemate-called-v1',
+    sound: 'called.wav',
+    title: 'QueueMate - Queue Update',
+  },
+}
+
+function isCallAlert(alertType) {
+  return ['called', 'called_repeat', 'called_final'].includes(alertType)
 }
 
 export function isExpoPushToken(token) {
@@ -43,25 +68,42 @@ export function buildExpoPushMessage(notification, expoPushToken) {
   if (!/^\d{3,}$/.test(notification.ticketNumber ?? '')) {
     throw new Error('Queue notification is missing its ticket number')
   }
-  if (notification.alertType === 'called' && !Number.isInteger(notification.windowNumber)) {
+  if (isCallAlert(notification.alertType) && !Number.isInteger(notification.windowNumber)) {
     throw new Error('Called notification is missing its assigned window')
   }
 
+  const eventType = isCallAlert(notification.alertType)
+    ? 'called'
+    : notification.alertType
   return {
     to: expoPushToken,
     title: alert.title,
-    body: notification.alertType === 'called'
+    body: isCallAlert(notification.alertType)
       ? `Ticket ${notification.ticketNumber} is now being called. Please proceed to Window ${notification.windowNumber}.`
-      : `Ticket ${notification.ticketNumber} is approaching. Please get ready.`,
+      : notification.alertType === 'near_turn'
+        ? `Ticket ${notification.ticketNumber} is approaching. Please get ready.`
+        : notification.alertType === 'completed'
+          ? `Queue service for ticket ${notification.ticketNumber} is complete.`
+          : `Ticket ${notification.ticketNumber} was skipped. Please contact the Business Office staff.`,
     sound: alert.sound,
     channelId: alert.channelId,
     priority: 'high',
     data: {
       ticketId: notification.ticketId,
-      eventType: notification.alertType,
+      eventType,
       ticketNumber: notification.ticketNumber,
-      ...(notification.alertType === 'called'
+      ...(isCallAlert(notification.alertType)
         ? { windowNumber: notification.windowNumber }
+        : {}),
+      ...(isCallAlert(notification.alertType)
+        ? {
+            ...(typeof notification.callId === 'string'
+              ? { callId: notification.callId }
+              : {}),
+            callAttempt: notification.alertType === 'called_final'
+              ? 3
+              : notification.alertType === 'called_repeat' ? 2 : 1,
+          }
         : {}),
     },
   }
@@ -205,6 +247,26 @@ async function claimPendingDeliveries(database, notificationId) {
   return withTransaction(database, async (client) => {
     const notificationResult = await client.query(
       `SELECT n.id, n.ticket_id, n.alert_type, q.queue_number,
+              (
+                SELECT h.id
+                FROM queue_history h
+                WHERE h.ticket_id = n.ticket_id
+                  AND h.action = 'called'
+                  AND COALESCE(
+                    (h.details->>'callAttempt')::integer,
+                    CASE n.alert_type
+                      WHEN 'called' THEN 1
+                      WHEN 'called_repeat' THEN 2
+                      WHEN 'called_final' THEN 3
+                    END
+                  ) = CASE n.alert_type
+                    WHEN 'called' THEN 1
+                    WHEN 'called_repeat' THEN 2
+                    WHEN 'called_final' THEN 3
+                  END
+                ORDER BY h.created_at DESC, h.id DESC
+                LIMIT 1
+              ) AS call_id,
               q.status, w.window_number
        FROM notifications n
        JOIN queue_tickets q ON q.id = n.ticket_id
@@ -218,7 +280,9 @@ async function claimPendingDeliveries(database, notificationId) {
 
     const eligibleStatus = notification.alert_type === 'near_turn'
       ? notification.status === 'waiting'
-      : notification.status === 'serving'
+      : isCallAlert(notification.alert_type)
+        ? notification.status === 'serving'
+        : notification.status === notification.alert_type
     if (!eligibleStatus) {
       await client.query(
         `UPDATE notifications
@@ -333,6 +397,23 @@ async function updateNotificationDeliveryStatus(database, notificationId) {
   )
 }
 
+async function deactivateTerminalTicketSubscriptions(database, notification) {
+  if (!['completed', 'skipped'].includes(notification.alert_type)) return
+  await database.query(
+    `UPDATE ticket_push_subscriptions
+     SET is_active = false, updated_at = NOW()
+     WHERE ticket_id = $1 AND is_active = true
+       AND NOT EXISTS (
+         SELECT 1
+         FROM notifications
+         WHERE ticket_id = $1
+           AND alert_type IN ('completed', 'skipped')
+           AND delivery_status = 'pending'
+       )`,
+    [notification.ticket_id],
+  )
+}
+
 async function recordPushTicket(database, delivery, ticket, logger) {
   if (ticket?.status === 'ok' && typeof ticket.id === 'string') {
     await database.query(
@@ -397,6 +478,7 @@ export async function dispatchExpoPushNotification({
         alertType: claimed.notification.alert_type,
         ticketNumber: String(claimed.notification.queue_number).padStart(3, '0'),
         windowNumber: claimed.notification.window_number,
+        callId: claimed.notification.call_id,
       }, delivery.expoPushToken))
       const tickets = await postExpoMessages(messages, fetchImpl, accessToken)
       for (let ticketIndex = 0; ticketIndex < tickets.length; ticketIndex += 1) {
@@ -404,6 +486,7 @@ export async function dispatchExpoPushNotification({
       }
     }
     await updateNotificationDeliveryStatus(database, notificationId)
+    await deactivateTerminalTicketSubscriptions(database, claimed.notification)
   } catch (error) {
     await database.query(
       `UPDATE notification_push_deliveries
@@ -413,6 +496,7 @@ export async function dispatchExpoPushNotification({
       [notificationId],
     )
     await updateNotificationDeliveryStatus(database, notificationId)
+    await deactivateTerminalTicketSubscriptions(database, claimed.notification)
     logger.error('Expo push delivery failed', {
       notificationId,
       message: error instanceof Error ? error.message : 'Unknown Expo push error',
@@ -571,6 +655,13 @@ export async function processPendingExpoPushNotifications({
 export function startExpoPushWorker(database, options = {}) {
   let receiptWorkerRunning = false
   let outboxWorkerRunning = false
+  const heartbeat = () => {
+    void recordHealthHeartbeat(database, 'push_worker').catch((error) => {
+      console.error('Push worker heartbeat could not be recorded', error.code ?? 'unknown')
+    })
+  }
+  heartbeat()
+  const heartbeatTimer = setInterval(heartbeat, 30 * 1000)
   const receiptTimer = setInterval(() => {
     if (receiptWorkerRunning) return
     receiptWorkerRunning = true
@@ -599,8 +690,10 @@ export function startExpoPushWorker(database, options = {}) {
   }, outboxPollIntervalMs)
   receiptTimer.unref()
   outboxTimer.unref()
+  heartbeatTimer.unref()
   return () => {
     clearInterval(receiptTimer)
     clearInterval(outboxTimer)
+    clearInterval(heartbeatTimer)
   }
 }

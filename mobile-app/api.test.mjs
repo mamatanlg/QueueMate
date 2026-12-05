@@ -48,7 +48,7 @@ test('sends ticket issuance requests to the configured backend', async (t) => {
 
   const response = await apiRequest('/public/tickets', {
     method: 'POST',
-    body: { transactionType: 'Other Transactions', dailyCode: 'Q7M2X9' },
+    body: { transactionType: 'Payment', dailyCode: 'Q7M2X9' },
     baseUrl: lanBaseUrl,
   })
 
@@ -56,7 +56,7 @@ test('sends ticket issuance requests to the configured backend', async (t) => {
   assert.equal(request.options.method, 'POST')
   assert.equal(request.options.headers['x-ticket-token'], undefined)
   assert.deepEqual(JSON.parse(request.options.body), {
-    transactionType: 'Other Transactions',
+    transactionType: 'Payment',
     dailyCode: 'Q7M2X9',
   })
   assert.deepEqual(response, { ticketNumber: '001' })

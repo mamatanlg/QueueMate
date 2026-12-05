@@ -65,3 +65,18 @@ export async function getCurrentDailyQueueEntryCode(database) {
   const code = await getOrCreateDailyQueueEntryCode(database, businessDate)
   return { code, businessDate, expiresAt }
 }
+
+export async function validateDailyQueueEntryCode(database, code) {
+  const { businessDate, expiresAt } = await getManilaBusinessDay(database)
+  const result = await database.query(
+    `SELECT code
+     FROM daily_queue_entry_codes
+     WHERE business_date = $1`,
+    [businessDate],
+  )
+  return {
+    valid: result.rows[0]?.code === code,
+    businessDate,
+    expiresAt,
+  }
+}

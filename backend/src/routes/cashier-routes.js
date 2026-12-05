@@ -6,6 +6,7 @@ import {
   finishCurrentTicket,
   getCashierWindow,
   getWaitingQueue,
+  repeatCurrentCall,
   setWindowAvailability,
 } from '../services/queue-service.js'
 import {
@@ -13,6 +14,7 @@ import {
   setCashierWindowAssignment,
 } from '../services/window-assignment-service.js'
 import {
+  cashierCallSchema,
   cashierWindowAssignmentSchema,
   windowAvailabilitySchema,
 } from '../validation/schemas.js'
@@ -68,15 +70,37 @@ export function createCashierRoutes({ database, sessionSecret }) {
     },
   )
 
-  router.post('/queue/next', async (request, response) => {
-    response.status(200).json(
-      await callNext({
-        database,
-        auth: request.auth,
-        publicEvent: publicEvent(request),
-      }),
-    )
-  })
+  router.post(
+    '/queue/next',
+    validateRequest({ body: cashierCallSchema.shape.body }),
+    async (request, response) => {
+      response.status(200).json(
+        await callNext({
+          database,
+          auth: request.auth,
+          idempotencyKey: request.validated.body.idempotencyKey,
+          legacyRequest: request.validated.body.idempotencyKey === undefined,
+          publicEvent: publicEvent(request),
+        }),
+      )
+    },
+  )
+
+  router.post(
+    '/current/call',
+    validateRequest({ body: cashierCallSchema.shape.body }),
+    async (request, response) => {
+      response.status(200).json(
+        await repeatCurrentCall({
+          database,
+          auth: request.auth,
+          idempotencyKey: request.validated.body.idempotencyKey,
+          legacyRequest: request.validated.body.idempotencyKey === undefined,
+          publicEvent: publicEvent(request),
+        }),
+      )
+    },
+  )
 
   router.post('/current/complete', async (request, response) => {
     response.status(200).json(

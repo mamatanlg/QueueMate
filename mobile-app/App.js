@@ -89,12 +89,14 @@ export default function App() {
   const [manualEntry, setManualEntry] = useState(false)
   const [manualCode, setManualCode] = useState('')
   const [notificationMessage, setNotificationMessage] = useState('')
+  const [codeValidationInFlight, setCodeValidationInFlight] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const scanHandled = useRef(false)
   const issueRequestInFlight = useRef(false)
   const ticketFlowGeneration = useRef(0)
   const activeTicketId = useRef(null)
   const lastTicketStatus = useRef(new Map())
+  const lastTicketCallIds = useRef(new Map())
   const alertedEvents = useRef(new Set())
   const expoPushToken = useRef(null)
   const pushTokenRequest = useRef(null)
@@ -229,7 +231,8 @@ export default function App() {
     }
   }, [getExpoPushToken])
 
-  const triggerTicketAlert = useCallback((ticketId, eventType) => {
+  const triggerTicketAlert = useCallback((ticketId, eventType, eventId = null) => {
+    if (!['called', 'near-turn'].includes(eventType)) return false
     return triggerAlertOnce(
       alertedEvents.current,
       ticketId,
@@ -271,6 +274,7 @@ export default function App() {
           })
         },
       },
+      eventId,
     )
   }, [calledPlayer, nearTurnPlayer])
 
@@ -319,28 +323,39 @@ export default function App() {
         ticketAccessToken: credentials.ticketAccessToken,
       }
       if (['completed', 'skipped'].includes(restoredTicket.status)) {
-        await clearStoredTicket(ticketId)
+        activeTicketId.current = ticketId
+        lastTicketStatus.current.clear()
+        lastTicketCallIds.current.clear()
+        lastTicketStatus.current.set(ticketId, restoredTicket.status)
+        if (restoredTicket.callId) {
+          lastTicketCallIds.current.set(ticketId, restoredTicket.callId)
+        }
+        dispatchFlow({ type: 'ticket-restored', ticket: restoredTicket })
         return
       }
       activeTicketId.current = ticketId
       lastTicketStatus.current.clear()
+      lastTicketCallIds.current.clear()
       lastTicketStatus.current.set(ticketId, restoredTicket.status)
+      if (restoredTicket.callId) {
+        lastTicketCallIds.current.set(ticketId, restoredTicket.callId)
+      }
       dispatchFlow({ type: 'ticket-restored', ticket: restoredTicket })
       setRefreshKey((key) => key + 1)
       void registerPushTokenForTicket(restoredTicket)
     } finally {
       restoringTicketIds.current.delete(ticketId)
     }
-  }, [clearStoredTicket, registerPushTokenForTicket])
+  }, [registerPushTokenForTicket])
 
   const handleNotificationResponse = useCallback((response) => {
     const alertEvent = parseTicketAlertEvent(
       response.notification.request.content.data,
     )
     if (!alertEvent) return
-    const { ticketId, eventType } = alertEvent
+    const { ticketId, eventType, eventId } = alertEvent
 
-    claimAlertOnce(alertedEvents.current, ticketId, eventType)
+    claimAlertOnce(alertedEvents.current, ticketId, eventType, eventId)
     if (activeTicketId.current === ticketId) {
       dispatchFlow({ type: 'open-ticket' })
       setRefreshKey((key) => key + 1)
@@ -368,7 +383,13 @@ export default function App() {
           return
         }
 
-        triggerTicketAlert(alertEvent.ticketId, alertEvent.eventType)
+        if (['called', 'near-turn'].includes(alertEvent.eventType)) {
+          triggerTicketAlert(
+            alertEvent.ticketId,
+            alertEvent.eventType,
+            alertEvent.eventId,
+          )
+        }
         setRefreshKey((key) => key + 1)
       },
     )
@@ -400,6 +421,7 @@ export default function App() {
     activeTicketId.current = null
     issueRequestInFlight.current = false
     lastTicketStatus.current.clear()
+    lastTicketCallIds.current.clear()
     alertedEvents.current.clear()
     setNotificationMessage('')
     nearTurnPlayer.pause()
@@ -450,21 +472,37 @@ export default function App() {
 
         if (ticketResult.status === 'fulfilled') {
           const updatedTicket = ticketResult.value
-          if (['completed', 'skipped'].includes(updatedTicket.status)) {
-            finishTicket()
-            break
-          }
           const previousStatus = lastTicketStatus.current.get(ticket.ticketId)
             ?? ticket.status
-          if (isCalledTransition(previousStatus, updatedTicket.status)) {
-            triggerTicketAlert(ticket.ticketId, 'called')
+          const callId = updatedTicket.callId
+            ?? (Number.isInteger(updatedTicket.callAttempt)
+              ? String(updatedTicket.callAttempt)
+              : null)
+          const previousCallId = lastTicketCallIds.current.get(ticket.ticketId)
+          if (
+            isCalledTransition(previousStatus, updatedTicket.status)
+            || (
+              updatedTicket.status === 'serving'
+              && callId
+              && previousCallId !== callId
+            )
+          ) {
+            triggerTicketAlert(
+              ticket.ticketId,
+              'called',
+              callId,
+            )
           }
           lastTicketStatus.current.set(ticket.ticketId, updatedTicket.status)
+          if (updatedTicket.status === 'serving' && callId) {
+            lastTicketCallIds.current.set(ticket.ticketId, callId)
+          }
           dispatchFlow({
             type: 'ticket-updated',
             ticketId: ticket.ticketId,
             ticket: updatedTicket,
           })
+          if (['completed', 'skipped'].includes(updatedTicket.status)) break
         } else {
           dispatchFlow({
             type: 'tracking-error',
@@ -515,6 +553,7 @@ export default function App() {
                 alertedEvents.current,
                 alertEvent.ticketId,
                 alertEvent.eventType,
+                alertEvent.eventId,
               )
             }
           }
@@ -529,16 +568,23 @@ export default function App() {
     try {
       socket = io(getApiOrigin())
       socket.on('connect', refreshLiveData)
-      const handleTicketEvent = (event) => {
-        if (
-          event?.ticketNumber === ticket.ticketNumber
-          && event?.businessDate === ticket.businessDate
-        ) {
-          void refreshLiveData()
-        }
+      const handleCallEvent = (event) => {
+        if (event?.ticketId !== ticket.ticketId) return
+        triggerTicketAlert(
+          ticket.ticketId,
+          'called',
+          event.callId
+            ?? (Number.isInteger(event.callAttempt)
+              ? String(event.callAttempt)
+              : null),
+        )
+        void refreshLiveData()
       }
+      const handleTicketEvent = (event) => {
+        if (event?.ticketId === ticket.ticketId) void refreshLiveData()
+      }
+      socket.on('ticket:called', handleCallEvent)
       for (const eventName of [
-        'ticket:called',
         'ticket:completed',
         'ticket:skipped',
       ]) {
@@ -572,15 +618,40 @@ export default function App() {
     finishTicket,
   ])
 
-  function acceptQueueEntryQr(value) {
+  async function acceptQueueEntryQr(value) {
     const parsedCode = parseQueueEntryQr(value)
-    if (!parsedCode) return false
+    if (!parsedCode) {
+      dispatchFlow({
+        type: 'message',
+        message: 'Enter the six-character code shown on the Public TV Display.',
+      })
+      return false
+    }
 
-    ticketFlowGeneration.current += 1
-    dispatchFlow({ type: 'qr-accepted', code: parsedCode.code })
-    setManualEntry(false)
+    if (codeValidationInFlight) return false
+    setCodeValidationInFlight(true)
     setScanning(false)
-    return true
+    dispatchFlow({ type: 'message', message: 'Checking the daily code with the server…' })
+    try {
+      await apiRequest('/public/queue-entry-code/validate', {
+        method: 'POST',
+        body: { dailyCode: parsedCode.code },
+      })
+      ticketFlowGeneration.current += 1
+      dispatchFlow({ type: 'qr-accepted', code: parsedCode.code })
+      setManualEntry(false)
+      return true
+    } catch (error) {
+      dispatchFlow({
+        type: 'message',
+        message: error.status === 403
+          ? 'This daily code is invalid or expired. Scan or enter the current code from the TV display.'
+          : error.message,
+      })
+      return false
+    } finally {
+      setCodeValidationInFlight(false)
+    }
   }
 
   async function startScanning() {
@@ -612,20 +683,14 @@ export default function App() {
     }
   }
 
-  function handleBarcodeScanned({ data }) {
+  async function handleBarcodeScanned({ data }) {
     if (scanHandled.current) return
     scanHandled.current = true
 
-    if (!acceptQueueEntryQr(data)) {
-      setScanning(false)
-      dispatchFlow({
-        type: 'message',
-        message: 'Invalid QR code. Scan the official QueueMate queue-entry code shown on the Public TV Display.',
-      })
-    }
+    await acceptQueueEntryQr(data)
   }
 
-  function submitManualCode() {
+  async function submitManualCode() {
     if (!manualCode.trim()) {
       dispatchFlow({
         type: 'message',
@@ -634,12 +699,7 @@ export default function App() {
       return
     }
 
-    if (!acceptQueueEntryQr(manualCode)) {
-      dispatchFlow({
-        type: 'message',
-        message: 'Invalid daily code. Check the code shown on the Public TV Display.',
-      })
-    }
+    await acceptQueueEntryQr(manualCode)
   }
 
   function closeScanner() {
@@ -676,6 +736,7 @@ export default function App() {
 
       activeTicketId.current = issuedTicket.ticketId
       lastTicketStatus.current.clear()
+      lastTicketCallIds.current.clear()
       lastTicketStatus.current.set(issuedTicket.ticketId, issuedTicket.status)
       alertedEvents.current.clear()
       dispatchFlow({ type: 'ticket-issued', ticket: issuedTicket })
@@ -993,7 +1054,6 @@ export default function App() {
               {[
                 { id: 'SOA', title: 'Statement of Account (SOA)' },
                 { id: 'Payment', title: 'Payment' },
-                { id: 'Other Transactions', title: 'Other' },
               ].map((transaction) => {
                 const isSelected = flow.selectedTransaction === transaction.id
 
@@ -1165,10 +1225,18 @@ export default function App() {
             />
             <TouchableOpacity
               accessibilityRole="button"
+              disabled={codeValidationInFlight}
               onPress={submitManualCode}
-              style={[styles.button, styles.primaryButton, styles.continueButton]}
+              style={[
+                styles.button,
+                styles.primaryButton,
+                styles.continueButton,
+                codeValidationInFlight && styles.disabledButton,
+              ]}
             >
-              <Text style={styles.primaryButtonText}>Continue</Text>
+              <Text style={styles.primaryButtonText}>
+                {codeValidationInFlight ? 'Checking code…' : 'Continue'}
+              </Text>
             </TouchableOpacity>
             {flow.message ? <Text style={styles.message}>{flow.message}</Text> : null}
           </View>

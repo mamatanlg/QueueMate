@@ -144,7 +144,10 @@ class AuthHttpDatabase {
           }
         }
         if (sql.includes("SET status = 'serving'")) return { rows: [] }
-        if (sql.includes("VALUES ($1, $2, $3, 'called'")) return { rows: [] }
+        if (sql.includes("details->>'idempotencyKey'")) return { rows: [] }
+        if (sql.includes('INSERT INTO queue_history')) {
+          return { rows: [{ id: 'initial-call-id' }] }
+        }
         if (sql.includes("VALUES ($1, 'called')")) {
           return { rows: [{ id: 'notification-1' }] }
         }
@@ -384,7 +387,7 @@ test('protected HTTP routes require a token and use session-bound cashier identi
   const nextTicket = await requestJson(server.origin, '/api/v1/cashier/queue/next', {
     method: 'POST',
     token,
-    body: { windowId: 'window-1', assigned_window_id: 'window-1' },
+    body: { idempotencyKey: randomUUID() },
   })
   assert.equal(nextTicket.status, 200)
   assert.equal(nextTicket.body.windowNumber, 2)

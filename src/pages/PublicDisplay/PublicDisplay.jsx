@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { io } from 'socket.io-client'
 import { apiRequest, getBackendOrigin } from '../../services/api'
+import {
+  getOrCreateDisplaySession,
+  sendDisplayHeartbeat,
+} from './display-session-client'
 import { displayAdvertisement } from './displayMockData'
 import './PublicDisplay.css'
 
@@ -52,7 +56,13 @@ function PublicDisplay() {
   const [dailyEntryCode, setDailyEntryCode] = useState(null)
   const [dailyEntryCodeError, setDailyEntryCodeError] = useState('')
   const [socketConnected, setSocketConnected] = useState(false)
+  const [displaySession, setDisplaySession] = useState({ status: 'checking' })
+  const [voiceEnabled, setVoiceEnabled] = useState(false)
   const refreshQueueRef = useRef(null)
+  const socketConnectedRef = useRef(false)
+  const sendDisplayHeartbeatRef = useRef(null)
+  const voiceEnabledRef = useRef(false)
+  const announcedCallIds = useRef(new Set())
   const advertisement = displayAdvertisement[advertisementIndex]
   const hasServingTicket = queue?.windows.some((queueWindow) => (
     Boolean(queueWindow.currentTicketNumber)
@@ -60,6 +70,86 @@ function PublicDisplay() {
   const statusLabel = queueError
     ? queue ? 'STALE DATA' : 'DATA ERROR'
     : socketConnected && queue ? 'LIVE' : 'CONNECTING'
+
+  useEffect(() => {
+    let active = true
+    let checking = false
+    let heartbeatInFlight = false
+    let session = null
+    let sessionId = null
+    let heartbeatTimer
+
+    async function sendHeartbeat() {
+      if (!session || !socketConnectedRef.current || heartbeatInFlight) return
+      heartbeatInFlight = true
+      try {
+        await sendDisplayHeartbeat(session)
+        if (active) setDisplaySession({ status: 'active' })
+      } catch {
+        if (active) {
+          setDisplaySession({
+            status: 'error',
+            message: 'Secure TV heartbeat could not be confirmed. Retrying…',
+          })
+        }
+      } finally {
+        heartbeatInFlight = false
+      }
+    }
+
+    async function refreshDisplaySession() {
+      if (checking) return
+      checking = true
+      try {
+        const nextSession = await getOrCreateDisplaySession()
+        if (!active) return
+        session = nextSession
+        if (sessionId !== nextSession.sessionId) {
+          window.clearInterval(heartbeatTimer)
+          sessionId = nextSession.sessionId
+          heartbeatTimer = undefined
+        }
+        if (nextSession.status === 'pending') {
+          window.clearInterval(heartbeatTimer)
+          heartbeatTimer = undefined
+          sendDisplayHeartbeatRef.current = null
+          setDisplaySession({
+            status: 'pending',
+            pairingCode: nextSession.pairingCode,
+            expiresAt: nextSession.expiresAt,
+          })
+        } else {
+          setDisplaySession({ status: 'active' })
+          sendDisplayHeartbeatRef.current = sendHeartbeat
+          if (!heartbeatTimer) {
+            if (socketConnectedRef.current) void sendHeartbeat()
+            heartbeatTimer = window.setInterval(() => void sendHeartbeat(), 30 * 1000)
+          }
+        }
+      } catch {
+        if (active) {
+          setDisplaySession({
+            status: 'error',
+            message: 'Secure TV pairing is unavailable. The public display will keep retrying.',
+          })
+        }
+      } finally {
+        checking = false
+      }
+    }
+
+    void refreshDisplaySession()
+    const statusTimer = window.setInterval(() => {
+      void refreshDisplaySession()
+    }, 15 * 1000)
+
+    return () => {
+      active = false
+      sendDisplayHeartbeatRef.current = null
+      window.clearInterval(statusTimer)
+      window.clearInterval(heartbeatTimer)
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -87,22 +177,54 @@ function PublicDisplay() {
 
     const socket = io(getBackendOrigin())
     const handleConnect = () => {
+      socketConnectedRef.current = true
       setSocketConnected(true)
+      void sendDisplayHeartbeatRef.current?.()
       void refreshQueue()
     }
-    const handleDisconnect = () => setSocketConnected(false)
+    const handleDisconnect = () => {
+      socketConnectedRef.current = false
+      setSocketConnected(false)
+    }
+    const handleCall = (event) => {
+      void refreshQueue()
+      if (!voiceEnabledRef.current || !window.speechSynthesis) return
+      const callId = event?.callId
+        ?? `${event?.businessDate}:${event?.ticketId}:${event?.callAttempt}`
+      if (!event?.ticketNumber || !event?.windowNumber || announcedCallIds.current.has(callId)) {
+        return
+      }
+      announcedCallIds.current.add(callId)
+      const spokenNumber = String(event.ticketNumber).split('').join(' ')
+      const utterance = new SpeechSynthesisUtterance(
+        `Now serving, number ${spokenNumber}, window ${event.windowNumber}.`,
+      )
+      utterance.lang = 'en-PH'
+      window.speechSynthesis.speak(utterance)
+    }
 
     socket.on('connect', handleConnect)
     socket.on('disconnect', handleDisconnect)
     socket.on('connect_error', handleDisconnect)
-    for (const event of queueEvents) socket.on(event, refreshQueue)
-
+    for (const event of queueEvents.filter((name) => name !== 'ticket:called')) {
+      socket.on(event, refreshQueue)
+    }
+    socket.on('ticket:called', handleCall)
     return () => {
       active = false
+      socketConnectedRef.current = false
       refreshQueueRef.current = null
+      window.speechSynthesis?.cancel()
       socket.disconnect()
     }
   }, [])
+
+  function toggleVoiceAnnouncements() {
+    const enabled = !voiceEnabled
+    voiceEnabledRef.current = enabled
+    setVoiceEnabled(enabled)
+    if (!enabled) window.speechSynthesis?.cancel()
+  }
 
   useEffect(() => {
     let active = true
@@ -168,6 +290,18 @@ function PublicDisplay() {
             <span className="tv-display__business-office">BUSINESS OFFICE</span>
           </div>
           <div className="tv-display__header-right">
+            <button
+              className="tv-display__voice-control"
+              type="button"
+              onClick={toggleVoiceAnnouncements}
+              disabled={!('speechSynthesis' in window)}
+              aria-pressed={voiceEnabled}
+              title={('speechSynthesis' in window)
+                ? 'Enable or mute ticket call announcements'
+                : 'Voice announcements are not supported by this browser'}
+            >
+              {voiceEnabled ? 'Mute voice' : 'Enable voice announcements'}
+            </button>
             <div className="tv-display__system-status"><i /> {statusLabel}</div>
             <div className="tv-display__datetime">
               <strong>{formatClock(now)}</strong>
@@ -175,6 +309,20 @@ function PublicDisplay() {
             </div>
           </div>
         </header>
+
+        {displaySession.status === 'pending' && (
+          <aside className="tv-display__pairing" role="status">
+            <strong>Authorize this TV in System Admin → System Health</strong>
+            <span>Pairing code</span>
+            <code>{displaySession.pairingCode}</code>
+            <small>This code expires at {new Date(displaySession.expiresAt).toLocaleTimeString()}.</small>
+          </aside>
+        )}
+        {displaySession.status === 'error' && (
+          <aside className="tv-display__pairing tv-display__pairing--error" role="status">
+            {displaySession.message}
+          </aside>
+        )}
 
         <div className="tv-display__layout">
           <section className="tv-advertisement" aria-label="Campus advertisement preview">
@@ -195,7 +343,7 @@ function PublicDisplay() {
             <aside className="tv-qr-card" aria-label="QueueMate daily queue-entry code">
               <div className="tv-qr-card__code">
                 {dailyEntryCode
-                  ? <QRCodeSVG value={dailyEntryCode} size={150} level="M" includeMargin />
+                  ? <QRCodeSVG value={dailyEntryCode} size={180} level="M" includeMargin />
                   : <span role="status">{dailyEntryCodeError || 'Loading daily code…'}</span>}
               </div>
               <div className="tv-qr-card__copy">

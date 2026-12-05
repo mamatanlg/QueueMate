@@ -165,7 +165,7 @@ Issue request:
 { "transactionType": "SOA", "dailyCode": "ABC123" }
 ```
 
-The backend validates `dailyCode` against the current `Asia/Manila` business date before incrementing the daily queue counter or writing a ticket. Codes expire at Manila midnight. Supported `transactionType` values are `SOA`, `Payment`, and `Other Transactions`.
+The backend validates `dailyCode` against the current `Asia/Manila` business date before incrementing the daily queue counter or writing a ticket. Codes expire at Manila midnight. Supported `transactionType` values are `SOA` (Statement of Account) and `Payment`.
 
 The push-token registration body is `{"expoPushToken":"ExponentPushToken[...]"}`. It returns only `{"registered":true}`. The backend creates near-turn notifications using the configured `near_turn_offset` against live waiting positions, including a newly issued ticket already inside that threshold. Called alerts are sent only while a ticket is being served. Expo receipts are processed asynchronously, and registrations are deactivated when their ticket is completed, skipped, or expired.
 

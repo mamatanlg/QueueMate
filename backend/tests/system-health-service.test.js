@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  getSystemHealth,
+  recordSystemHealthError,
+  recordHealthHeartbeat,
+} from '../src/services/system-health-service.js'
+
+function healthDatabase({
+  connected = 1,
+  dailyCodeAvailable = true,
+  heartbeats = [],
+  displaySessions = { active_session_count: 0, last_seen_at: null },
+  push = {},
+  errors = [],
+} = {}) {
+  const calls = []
+  return {
+    calls,
+    async query(sql, values = []) {
+      calls.push({ sql, values })
+      if (sql.includes('SELECT 1 AS connected')) {
+        return { rows: [{ connected }] }
+      }
+      if (sql.includes('WITH business_day AS')) {
+        return {
+          rows: [{
+            business_date: '2026-11-13',
+            expires_at: '2026-11-13T16:00:00.000Z',
+            daily_code_available: dailyCodeAvailable,
+            pending_ticket_count: 4,
+            serving_ticket_count: 1,
+            windows: [{ windowNumber: 1, status: 'available', serving: true }],
+          }],
+        }
+      }
+      if (sql.includes('FROM system_health_heartbeats')) return { rows: heartbeats }
+      if (sql.includes('FROM public_display_sessions')) {
+        return { rows: [displaySessions] }
+      }
+      if (sql.includes('INSERT INTO system_health_heartbeats')) return { rows: [] }
+      if (sql.includes('INSERT INTO system_health_errors')) return { rows: [] }
+      if (sql.includes('FROM notification_push_deliveries')) {
+        return {
+          rows: [{
+            delivered_last_24_hours: 0,
+            failed_last_24_hours: 0,
+            last_delivered_at: null,
+            ...push,
+          }],
+        }
+      }
+      if (sql.includes('FROM system_health_errors')) return { rows: errors }
+      throw new Error(`Unexpected health query: ${sql}`)
+    },
+  }
+}
+
+test('health reports an idle push worker as healthy when it is recently alive', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+  const database = healthDatabase({
+    heartbeats: [
+      { component: 'push_worker', last_seen_at: new Date(now - 1000).toISOString() },
+    ],
+    displaySessions: {
+      active_session_count: 1,
+      last_seen_at: new Date(now - 1000).toISOString(),
+    },
+  })
+
+  const health = await getSystemHealth({ database, now })
+
+  assert.equal(health.overallStatus, 'healthy')
+  assert.equal(health.backend.status, 'online')
+  assert.equal(health.database.status, 'connected')
+  assert.equal(health.publicDisplay.status, 'connected')
+  assert.equal(health.pushNotifications.status, 'idle')
+  assert.equal(health.dailyQueueEntry.status, 'available')
+  assert.equal(health.queueProcessing.pendingTicketCount, 4)
+  assert.deepEqual(health.cashierWindows, [
+    { windowNumber: 1, status: 'available', serving: true },
+  ])
+})
+
+test('health treats stale and future heartbeats as unavailable', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+  const database = healthDatabase({
+    heartbeats: [{ component: 'push_worker', last_seen_at: new Date(now - 91_000).toISOString() }],
+    displaySessions: {
+      active_session_count: 1,
+      last_seen_at: new Date(now - 91_000).toISOString(),
+    },
+  })
+
+  const health = await getSystemHealth({ database, now })
+
+  assert.equal(health.overallStatus, 'degraded')
+  assert.equal(health.publicDisplay.status, 'disconnected')
+  assert.equal(health.pushNotifications.status, 'unavailable')
+})
+
+test('health marks an unpaired display as unknown and an authorized stale display offline', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+
+  const unpairedHealth = await getSystemHealth({
+    database: healthDatabase(),
+    now,
+  })
+  assert.equal(unpairedHealth.publicDisplay.status, 'unknown')
+  assert.equal(unpairedHealth.publicDisplay.activeSessionCount, 0)
+
+  const staleHealth = await getSystemHealth({
+    database: healthDatabase({
+      displaySessions: {
+        active_session_count: 1,
+        last_seen_at: new Date(now - 91_000).toISOString(),
+      },
+    }),
+    now,
+  })
+  assert.equal(staleHealth.publicDisplay.status, 'disconnected')
+  assert.equal(staleHealth.overallStatus, 'degraded')
+})
+
+test('database and daily code availability determine overall health', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+
+  const databaseUnavailable = await getSystemHealth({
+    database: healthDatabase({ connected: 0 }),
+    now,
+  })
+  assert.equal(databaseUnavailable.database.status, 'unavailable')
+  assert.equal(databaseUnavailable.queueProcessing.status, 'unavailable')
+  assert.equal(databaseUnavailable.overallStatus, 'unavailable')
+
+  const dailyCodeUnavailable = await getSystemHealth({
+    database: healthDatabase({ dailyCodeAvailable: false }),
+    now,
+  })
+  assert.equal(dailyCodeUnavailable.dailyQueueEntry.status, 'unavailable')
+  assert.equal(dailyCodeUnavailable.overallStatus, 'unavailable')
+})
+
+test('health exposes only bounded error codes and statuses', async () => {
+  const database = healthDatabase({
+    errors: [{
+      component: 'api',
+      error_code: '23505',
+      http_status: 500,
+      occurred_at: '2026-11-13T00:59:00.000Z',
+      message: 'must never be included',
+    }],
+  })
+
+  const health = await getSystemHealth({ database, now: Date.parse('2026-11-13T01:00:00.000Z') })
+
+  assert.deepEqual(health.recentErrors, [{
+    component: 'api',
+    code: '23505',
+    status: 500,
+    occurredAt: '2026-11-13T00:59:00.000Z',
+  }])
+  assert.match(
+    database.calls.find(({ sql }) => sql.includes('FROM system_health_errors')).sql,
+    /INTERVAL '24 hours'/,
+  )
+})
+
+test('health error recording stores only a validated code and HTTP status', async () => {
+  const database = healthDatabase()
+
+  await recordSystemHealthError(
+    database,
+    { code: '23505', message: 'private database detail' },
+    500,
+  )
+
+  assert.deepEqual(database.calls[0].values, ['23505', 500])
+  assert.doesNotMatch(JSON.stringify(database.calls), /private database detail/)
+})
+
+test('heartbeat writes are restricted to supported system components', async () => {
+  const database = healthDatabase()
+
+  await recordHealthHeartbeat(database, 'push_worker')
+  assert.deepEqual(database.calls[0].values, ['push_worker'])
+  await assert.rejects(recordHealthHeartbeat(database, 'database'), /Unsupported/)
+  await assert.rejects(recordHealthHeartbeat(database, 'public_display'), /Unsupported/)
+})

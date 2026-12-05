@@ -10,11 +10,59 @@ export const loginSchema = z.object({
 
 export const issueTicketSchema = z.object({
   body: z.object({
-    transactionType: z.enum(['SOA', 'Payment', 'Other Transactions']),
+    transactionType: z.enum(['SOA', 'Payment']),
     dailyCode: z.string().regex(/^[A-Za-z0-9]{6}$/).transform((value) => (
       value.toUpperCase()
     )),
   }).strict(),
+})
+
+export const dailyQueueEntryCodeSchema = z.object({
+  body: z.object({
+    dailyCode: z.string().regex(/^[A-Za-z0-9]{6}$/).transform((value) => (
+      value.toUpperCase()
+    )),
+  }).strict(),
+})
+
+const displayPublicKeySchema = z.object({
+  kty: z.literal('EC'),
+  crv: z.literal('P-256'),
+  x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  y: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).strict()
+
+export const displayPairingSchema = z.object({
+  body: z.object({
+    publicKey: displayPublicKeySchema,
+  }).strict(),
+})
+
+export const displaySessionParamsSchema = z.object({
+  params: z.object({
+    sessionId: z.uuid(),
+  }).strict(),
+})
+
+export const displayPairingCodeSchema = z.object({
+  body: z.object({
+    pairingCode: z.string().regex(/^[A-HJ-NP-Z2-9]{8}$/).transform((value) => (
+      value.toUpperCase()
+    )),
+  }).strict(),
+})
+
+export const displayHeartbeatSchema = z.object({
+  body: z.object({
+    nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+  }).strict(),
+})
+
+export const cashierCallSchema = z.object({
+  body: z.object({
+    idempotencyKey: z.uuid().optional(),
+  }).strict().default({}),
 })
 
 export const ticketStatusSchema = z.object({

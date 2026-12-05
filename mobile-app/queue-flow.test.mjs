@@ -23,8 +23,9 @@ test('completed and skipped tickets show their required message and DONE action'
 
     assert.equal(presentation.actionLabel, 'DONE')
     if (status === 'completed') {
-      assert.equal(presentation.title, 'Transaction completed successfully!')
+      assert.equal(presentation.title, 'Queue service complete')
       assert.match(presentation.description, /015/)
+      assert.doesNotMatch(presentation.description, /paid|payment completed/i)
     } else {
       assert.equal(presentation.title, 'Your number was skipped.')
       assert.match(
