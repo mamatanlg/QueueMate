@@ -13,15 +13,21 @@ export function generateDailyQueueEntryCode() {
 
 export async function getManilaBusinessDay(database) {
   const result = await database.query(`
-    SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date AS business_date,
+    SELECT to_char(
+             (NOW() AT TIME ZONE 'Asia/Manila')::date,
+             'YYYY-MM-DD'
+           ) AS business_date,
            (((NOW() AT TIME ZONE 'Asia/Manila')::date + 1)::timestamp
              AT TIME ZONE 'Asia/Manila') AS expires_at
   `)
   const row = result.rows[0]
   if (!row) throw new Error('Unable to determine the Manila business date')
+  if (typeof row.business_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.business_date)) {
+    throw new Error('The Manila business date was not returned as ISO date text')
+  }
 
   return {
-    businessDate: String(row.business_date),
+    businessDate: row.business_date,
     expiresAt: row.expires_at,
   }
 }

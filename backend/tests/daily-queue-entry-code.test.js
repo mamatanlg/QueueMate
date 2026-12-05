@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import pg from 'pg'
 import {
   generateDailyQueueEntryCode,
   getCurrentDailyQueueEntryCode,
@@ -44,6 +45,42 @@ class CodeRegistryDatabase {
 
 test('daily code generation produces six uppercase alphanumeric characters', () => {
   assert.match(generateDailyQueueEntryCode(), /^[A-Z0-9]{6}$/)
+})
+
+test('Manila business dates remain ISO text instead of locale-formatted JavaScript dates', async () => {
+  const dateText = '2026-12-05'
+  const parsedPostgresDate = pg.types.getTypeParser(1082, 'text')(dateText)
+  assert.ok(parsedPostgresDate instanceof Date)
+  assert.notEqual(String(parsedPostgresDate), dateText)
+
+  let dateQuery = ''
+  let insertedBusinessDate
+  const database = {
+    async query(sql, values = []) {
+      if (sql.includes('AS expires_at')) {
+        dateQuery = sql
+        return {
+          rows: [{
+            business_date: /to_char\(/i.test(sql) ? dateText : parsedPostgresDate,
+            expires_at: '2026-12-05T16:00:00.000Z',
+          }],
+        }
+      }
+      if (sql.includes('INSERT INTO daily_queue_entry_codes')) {
+        insertedBusinessDate = values[0]
+        return { rows: [{ code: values[1] }] }
+      }
+      throw new Error(`Unexpected database query: ${sql}`)
+    },
+  }
+
+  const dailyCode = await getCurrentDailyQueueEntryCode(database)
+  assert.match(dateQuery, /to_char\(/i)
+  assert.match(dateQuery, /Asia\/Manila/)
+  assert.equal(dailyCode.businessDate, dateText)
+  assert.equal(typeof dailyCode.businessDate, 'string')
+  assert.equal(insertedBusinessDate, dateText)
+  assert.equal(dailyCode.expiresAt, '2026-12-05T16:00:00.000Z')
 })
 
 test('the current code uses the database Manila date and is stable across reads', async () => {
