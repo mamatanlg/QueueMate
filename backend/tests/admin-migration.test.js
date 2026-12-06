@@ -26,6 +26,10 @@ const publicDisplaySessionMigrationUrl = new URL(
   '../../database/migrations/008_public_display_sessions.sql',
   import.meta.url,
 )
+const publicDisplayHeartbeatMigrationUrl = new URL(
+  '../../database/migrations/009_public_display_heartbeats.sql',
+  import.meta.url,
+)
 
 test('active cashier assignment migration guards conflicts and preserves historical rows', async () => {
   const migration = await readFile(migrationUrl, 'utf8')
@@ -105,7 +109,7 @@ test('queue call and health migration adds metadata without changing queue data'
   )
 })
 
-test('public display session migration is additive and stores only session proofs', async () => {
+test('legacy public display session migration remains additive and intact', async () => {
   const migration = await readFile(publicDisplaySessionMigrationUrl, 'utf8')
 
   assert.match(migration, /CREATE TABLE public\.public_display_sessions/)
@@ -120,4 +124,16 @@ test('public display session migration is additive and stores only session proof
     migration,
     /\b(?:queue_tickets|queue_history|daily_queue_counters|staff|notifications)\b/i,
   )
+})
+
+test('public display heartbeat migration adds storage without changing legacy sessions', async () => {
+  const migration = await readFile(publicDisplayHeartbeatMigrationUrl, 'utf8')
+
+  assert.match(migration, /CREATE TABLE public\.public_display_heartbeats/)
+  assert.match(migration, /display_id uuid PRIMARY KEY/)
+  assert.match(migration, /token_hash char\(64\) NOT NULL UNIQUE/)
+  assert.match(migration, /last_seen_at timestamptz/)
+  assert.match(migration, /ENABLE ROW LEVEL SECURITY/)
+  assert.doesNotMatch(migration, /\b(?:DROP|DELETE|TRUNCATE)\b/i)
+  assert.doesNotMatch(migration, /public_display_sessions/i)
 })

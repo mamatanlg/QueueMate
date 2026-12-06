@@ -10,7 +10,7 @@ function healthDatabase({
   connected = 1,
   dailyCodeAvailable = true,
   heartbeats = [],
-  displaySessions = { active_session_count: 0, last_seen_at: null },
+  displayHeartbeats = { active_display_count: 0, last_seen_at: null },
   push = {},
   errors = [],
 } = {}) {
@@ -35,8 +35,8 @@ function healthDatabase({
         }
       }
       if (sql.includes('FROM system_health_heartbeats')) return { rows: heartbeats }
-      if (sql.includes('FROM public_display_sessions')) {
-        return { rows: [displaySessions] }
+      if (sql.includes('FROM public_display_heartbeats')) {
+        return { rows: [displayHeartbeats] }
       }
       if (sql.includes('INSERT INTO system_health_heartbeats')) return { rows: [] }
       if (sql.includes('INSERT INTO system_health_errors')) return { rows: [] }
@@ -62,8 +62,8 @@ test('health reports an idle push worker as healthy when it is recently alive', 
     heartbeats: [
       { component: 'push_worker', last_seen_at: new Date(now - 1000).toISOString() },
     ],
-    displaySessions: {
-      active_session_count: 1,
+    displayHeartbeats: {
+      active_display_count: 2,
       last_seen_at: new Date(now - 1000).toISOString(),
     },
   })
@@ -74,6 +74,7 @@ test('health reports an idle push worker as healthy when it is recently alive', 
   assert.equal(health.backend.status, 'online')
   assert.equal(health.database.status, 'connected')
   assert.equal(health.publicDisplay.status, 'connected')
+  assert.equal(health.publicDisplay.activeDisplayCount, 2)
   assert.equal(health.pushNotifications.status, 'idle')
   assert.equal(health.dailyQueueEntry.status, 'available')
   assert.equal(health.queueProcessing.pendingTicketCount, 4)
@@ -86,8 +87,8 @@ test('health treats stale and future heartbeats as unavailable', async () => {
   const now = Date.parse('2026-11-13T01:00:00.000Z')
   const database = healthDatabase({
     heartbeats: [{ component: 'push_worker', last_seen_at: new Date(now - 91_000).toISOString() }],
-    displaySessions: {
-      active_session_count: 1,
+    displayHeartbeats: {
+      active_display_count: 0,
       last_seen_at: new Date(now - 91_000).toISOString(),
     },
   })
@@ -99,26 +100,27 @@ test('health treats stale and future heartbeats as unavailable', async () => {
   assert.equal(health.pushNotifications.status, 'unavailable')
 })
 
-test('health marks an unpaired display as unknown and an authorized stale display offline', async () => {
+test('health marks a display offline when no recent heartbeat is recorded', async () => {
   const now = Date.parse('2026-11-13T01:00:00.000Z')
 
-  const unpairedHealth = await getSystemHealth({
+  const offlineHealth = await getSystemHealth({
     database: healthDatabase(),
     now,
   })
-  assert.equal(unpairedHealth.publicDisplay.status, 'unknown')
-  assert.equal(unpairedHealth.publicDisplay.activeSessionCount, 0)
+  assert.equal(offlineHealth.publicDisplay.status, 'disconnected')
+  assert.equal(offlineHealth.publicDisplay.activeDisplayCount, 0)
 
   const staleHealth = await getSystemHealth({
     database: healthDatabase({
-      displaySessions: {
-        active_session_count: 1,
+      displayHeartbeats: {
+        active_display_count: 0,
         last_seen_at: new Date(now - 91_000).toISOString(),
       },
     }),
     now,
   })
   assert.equal(staleHealth.publicDisplay.status, 'disconnected')
+  assert.equal(staleHealth.publicDisplay.activeDisplayCount, 0)
   assert.equal(staleHealth.overallStatus, 'degraded')
 })
 

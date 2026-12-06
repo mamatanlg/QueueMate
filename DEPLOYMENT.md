@@ -107,12 +107,13 @@ credentials or connection details:
 - `GET /api/v1/health` — process health.
 - `GET /api/v1/health/database` — database connectivity.
 
-The `/display` page remains publicly viewable and keeps receiving real-time
-queue updates without an admin login. For trusted System Health heartbeats,
-the TV displays a short-lived pairing code. A System Admin authorizes that
-code in System Health; the display then proves possession of a non-exportable
-browser key when sending heartbeats. Unauthenticated Socket.IO heartbeat events
-are ignored. Pairing/session records can be revoked from System Health.
+The `/display` page is public and receives real-time queue updates without an
+admin login. It can be opened on any configured computer; no pairing or
+administrator approval is required. Each browser automatically receives a
+scoped heartbeat credential, stored locally, and the backend records the
+heartbeat time rather than accepting a client-supplied status. This credential
+only updates that display's heartbeat and cannot access cashier or
+administrator routes.
 
 Keep the backend at one instance until Socket.IO broadcasts are shared through
 a distributed adapter. Horizontal scaling without shared pub/sub can leave
@@ -146,7 +147,8 @@ migrations in this order:
 6. `005_ticket_push_notifications.sql` — needed for remote push.
 7. `006_daily_queue_entry_codes.sql` — required for daily queue-entry code display and ticket validation.
 8. `007_queue_call_attempts_and_health.sql` — required for call tracking and System Health.
-9. `008_public_display_sessions.sql` — required for TV pairing and heartbeat validation.
+9. `008_public_display_sessions.sql` — legacy pairing-session storage; retain existing records.
+10. `009_public_display_heartbeats.sql` — required for automatic public-display heartbeats.
 
 Do not blindly replay migrations against an existing populated database.
 Provision cashier/admin accounts only after the schema is reconciled, using the
@@ -170,15 +172,18 @@ For this feature, use this order:
 6. Distribute the updated native app.
 7. Verify valid and invalid code issuance, TV QR retrieval, and cashier operations before considering the release complete.
 
-### Public TV heartbeat pairing
+### Public display heartbeat release
 
-Before deploying the heartbeat code, reconcile and manually apply
-`008_public_display_sessions.sql` after migration 007. Deploy the backend and
-web frontend, open `/display` on the TV, then enter its temporary pairing code
-in **System Admin → System Health**. The browser stores a non-exportable
-signing key locally; it does not receive or store an administrator token.
-Revoke display sessions from System Health before re-pairing a replaced or
-compromised TV.
+Before deploying the automatic heartbeat code, back up the database, verify
+that migration 009 is not already applied, and manually apply
+`009_public_display_heartbeats.sql` after migration 008. Do not rerun or alter
+migration 008: its existing pairing-session table and records are retained but
+no longer used by the application. Then deploy the backend and web frontend.
+Open `/display` in each browser; each independently appears as connected in
+System Health while it sends a heartbeat. A display is offline after 90 seconds
+without a heartbeat. No admin pairing or revocation step is needed. The
+backend must allow the exact origin of the deployed Pages site in
+`CLIENT_ORIGINS` for both HTTP requests and Socket.IO.
 
 ## Expo Android and EAS
 

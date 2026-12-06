@@ -234,9 +234,6 @@
 .admin-health-status--critical, .admin-health-status--disconnected, .admin-health-status--unavailable { background: #FDE8E8; color: #9D3030; }
 .admin-health-status--unknown { background: #F1F3F8; color: #66728C; }
 .admin-health__windows .admin-section-heading { margin-bottom: 12px; }
-.admin-health__pairing-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
-.admin-health__pairing-form label { display: grid; min-width: 220px; gap: 6px; color: #52628D; font-size: 10px; font-weight: 700; }
-.admin-health__pairing-form input { width: 220px; min-height: 38px; padding: 0 10px; border: 1px solid var(--admin-border); border-radius: 7px; background: #fff; color: #173CCB; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
 .admin-health__window-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .admin-health__errors .admin-empty { padding-bottom: 8px; }
 

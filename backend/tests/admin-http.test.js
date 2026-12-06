@@ -83,10 +83,10 @@ class AdminHttpDatabase {
       {
         current_user: 'queuemate_backend',
         rolbypassrls: false,
-        migration: '008',
-        table_name: 'public_display_sessions',
-        table_exists: false,
-        owner: null,
+        migration: '009',
+        table_name: 'public_display_heartbeats',
+        table_exists: true,
+        owner: 'queue_owner',
         owned_by_current_user: false,
       },
     ]
@@ -141,13 +141,9 @@ class AdminHttpDatabase {
       }
     }
     if (sql.includes('FROM system_health_heartbeats')) return { rows: [] }
-    if (sql.includes('FROM public_display_sessions')) {
-      return { rows: [{ active_session_count: 0, last_seen_at: null }] }
+    if (sql.includes('FROM public_display_heartbeats')) {
+      return { rows: [{ active_display_count: 0, last_seen_at: null }] }
     }
-    if (sql.includes("SET status = 'active'") && sql.includes('public_display_sessions')) {
-      return { rows: [{ id: randomUUID() }] }
-    }
-    if (sql.includes('UPDATE public_display_sessions')) return { rows: [] }
     if (sql.includes('FROM notification_push_deliveries')) {
       return {
         rows: [{
@@ -554,32 +550,19 @@ test('System Admin can use admin endpoints and audit logs while Admin cannot rea
   assert.equal(health.body.backend.status, 'online')
   assert.deepEqual(health.body.recentErrors, [])
 
-  const unauthenticatedPairing = await requestJson(
-    server.origin,
-    '/api/v1/admin/system-health/public-display/pairing',
-    { method: 'POST' },
-  )
-  assert.equal(unauthenticatedPairing.status, 401)
-
-  const regularAdminPairing = await requestJson(
-    server.origin,
-    '/api/v1/admin/system-health/public-display/pairing',
-    { method: 'POST', token: adminToken(database), body: { pairingCode: 'ABCD2345' } },
-  )
-  assert.equal(regularAdminPairing.status, 403)
-
-  const authorizedPairing = await requestJson(
+  const removedPairingEndpoint = await requestJson(
     server.origin,
     '/api/v1/admin/system-health/public-display/pairing',
     { method: 'POST', token: systemAdmin, body: { pairingCode: 'ABCD2345' } },
   )
-  assert.equal(authorizedPairing.status, 200)
-  assert.deepEqual(authorizedPairing.body, { paired: true })
-  assert.ok(database.calls.some(({ sql, values }) => (
-    sql.includes("SET status = 'active'")
-    && sql.includes('public_display_sessions')
-    && values[0] !== 'ABCD2345'
-  )))
+  assert.equal(removedPairingEndpoint.status, 404)
+
+  const removedRevokeEndpoint = await requestJson(
+    server.origin,
+    '/api/v1/admin/system-health/public-display/revoke',
+    { method: 'POST', token: systemAdmin },
+  )
+  assert.equal(removedRevokeEndpoint.status, 404)
 })
 
 test('database role diagnostic is read-only and restricted to System Admin', async (t) => {
@@ -617,10 +600,10 @@ test('database role diagnostic is read-only and restricted to System Admin', asy
         ownedByCurrentUser: false,
       },
       {
-        migration: '008',
-        table: 'public_display_sessions',
-        exists: false,
-        owner: null,
+        migration: '009',
+        table: 'public_display_heartbeats',
+        exists: true,
+        owner: 'queue_owner',
         ownedByCurrentUser: false,
       },
     ],

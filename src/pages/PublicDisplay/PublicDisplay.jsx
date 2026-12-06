@@ -2,10 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { io } from 'socket.io-client'
 import { apiRequest, getBackendOrigin } from '../../services/api'
-import {
-  getOrCreateDisplaySession,
-  sendDisplayHeartbeat,
-} from './display-session-client'
+import { sendDisplayHeartbeat } from './display-heartbeat-client'
 import { displayAdvertisement } from './displayMockData'
 import './PublicDisplay.css'
 
@@ -56,7 +53,7 @@ function PublicDisplay() {
   const [dailyEntryCode, setDailyEntryCode] = useState(null)
   const [dailyEntryCodeError, setDailyEntryCodeError] = useState('')
   const [socketConnected, setSocketConnected] = useState(false)
-  const [displaySession, setDisplaySession] = useState({ status: 'checking' })
+  const [heartbeatError, setHeartbeatError] = useState('')
   const [voiceEnabled, setVoiceEnabled] = useState(false)
   const refreshQueueRef = useRef(null)
   const socketConnectedRef = useRef(false)
@@ -73,80 +70,28 @@ function PublicDisplay() {
 
   useEffect(() => {
     let active = true
-    let checking = false
     let heartbeatInFlight = false
-    let session = null
-    let sessionId = null
-    let heartbeatTimer
 
     async function sendHeartbeat() {
-      if (!session || !socketConnectedRef.current || heartbeatInFlight) return
+      if (!socketConnectedRef.current || heartbeatInFlight) return
       heartbeatInFlight = true
       try {
-        await sendDisplayHeartbeat(session)
-        if (active) setDisplaySession({ status: 'active' })
+        await sendDisplayHeartbeat()
+        if (active) setHeartbeatError('')
       } catch {
-        if (active) {
-          setDisplaySession({
-            status: 'error',
-            message: 'Secure TV heartbeat could not be confirmed. Retrying…',
-          })
-        }
+        if (active) setHeartbeatError('The public display heartbeat could not be confirmed. Retrying…')
       } finally {
         heartbeatInFlight = false
       }
     }
 
-    async function refreshDisplaySession() {
-      if (checking) return
-      checking = true
-      try {
-        const nextSession = await getOrCreateDisplaySession()
-        if (!active) return
-        session = nextSession
-        if (sessionId !== nextSession.sessionId) {
-          window.clearInterval(heartbeatTimer)
-          sessionId = nextSession.sessionId
-          heartbeatTimer = undefined
-        }
-        if (nextSession.status === 'pending') {
-          window.clearInterval(heartbeatTimer)
-          heartbeatTimer = undefined
-          sendDisplayHeartbeatRef.current = null
-          setDisplaySession({
-            status: 'pending',
-            pairingCode: nextSession.pairingCode,
-            expiresAt: nextSession.expiresAt,
-          })
-        } else {
-          setDisplaySession({ status: 'active' })
-          sendDisplayHeartbeatRef.current = sendHeartbeat
-          if (!heartbeatTimer) {
-            if (socketConnectedRef.current) void sendHeartbeat()
-            heartbeatTimer = window.setInterval(() => void sendHeartbeat(), 30 * 1000)
-          }
-        }
-      } catch {
-        if (active) {
-          setDisplaySession({
-            status: 'error',
-            message: 'Secure TV pairing is unavailable. The public display will keep retrying.',
-          })
-        }
-      } finally {
-        checking = false
-      }
-    }
-
-    void refreshDisplaySession()
-    const statusTimer = window.setInterval(() => {
-      void refreshDisplaySession()
-    }, 15 * 1000)
+    sendDisplayHeartbeatRef.current = sendHeartbeat
+    const heartbeatTimer = window.setInterval(() => void sendHeartbeat(), 30 * 1000)
+    if (socketConnectedRef.current) void sendHeartbeat()
 
     return () => {
       active = false
       sendDisplayHeartbeatRef.current = null
-      window.clearInterval(statusTimer)
       window.clearInterval(heartbeatTimer)
     }
   }, [])
@@ -310,20 +255,6 @@ function PublicDisplay() {
           </div>
         </header>
 
-        {displaySession.status === 'pending' && (
-          <aside className="tv-display__pairing" role="status">
-            <strong>Authorize this TV in System Admin → System Health</strong>
-            <span>Pairing code</span>
-            <code>{displaySession.pairingCode}</code>
-            <small>This code expires at {new Date(displaySession.expiresAt).toLocaleTimeString()}.</small>
-          </aside>
-        )}
-        {displaySession.status === 'error' && (
-          <aside className="tv-display__pairing tv-display__pairing--error" role="status">
-            {displaySession.message}
-          </aside>
-        )}
-
         <div className="tv-display__layout">
           <section className="tv-advertisement" aria-label="Campus advertisement preview">
             <div className="tv-advertisement__image">
@@ -376,6 +307,14 @@ function PublicDisplay() {
                 <i /> {socketConnected ? 'LIVE UPDATES' : 'RECONNECTING'}
               </span>
             </header>
+            {heartbeatError && (
+              <div className="tv-display__connection-message" role="status">
+                {heartbeatError}
+                <button type="button" onClick={() => void sendDisplayHeartbeatRef.current?.()}>
+                  Retry
+                </button>
+              </div>
+            )}
             {queueError && queue && (
               <div className="tv-display__connection-message" role="status">
                 Live queue refresh failed: {queueError}. Showing the last loaded data.

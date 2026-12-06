@@ -25,37 +25,15 @@ export const dailyQueueEntryCodeSchema = z.object({
   }).strict(),
 })
 
-const displayPublicKeySchema = z.object({
-  kty: z.literal('EC'),
-  crv: z.literal('P-256'),
-  x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  y: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-}).strict()
-
-export const displayPairingSchema = z.object({
-  body: z.object({
-    publicKey: displayPublicKeySchema,
-  }).strict(),
-})
-
-export const displaySessionParamsSchema = z.object({
+export const displayHeartbeatParamsSchema = z.object({
   params: z.object({
-    sessionId: z.uuid(),
+    displayId: z.uuid(),
   }).strict(),
 })
 
-export const displayPairingCodeSchema = z.object({
+export const displayHeartbeatBodySchema = z.object({
   body: z.object({
-    pairingCode: z.string().regex(/^[A-HJ-NP-Z2-9]{8}$/).transform((value) => (
-      value.toUpperCase()
-    )),
-  }).strict(),
-})
-
-export const displayHeartbeatSchema = z.object({
-  body: z.object({
-    nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   }).strict(),
 })
 

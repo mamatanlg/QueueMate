@@ -32,48 +32,10 @@ function SystemHealthPage({
   health,
   responseTime,
   error,
-  onPairDisplay,
-  onRevokeDisplaySessions,
 }) {
-  const [pairingCode, setPairingCode] = useState('')
-  const [pairingBusy, setPairingBusy] = useState(false)
-  const [pairingMessage, setPairingMessage] = useState('')
-  const [pairingError, setPairingError] = useState('')
   const windowStates = new Map(
     (health?.cashierWindows ?? []).map((window) => [window.windowNumber, window]),
   )
-
-  async function submitDisplayPairing(event) {
-    event.preventDefault()
-    setPairingBusy(true)
-    setPairingMessage('')
-    setPairingError('')
-    try {
-      await onPairDisplay(pairingCode)
-      setPairingCode('')
-      setPairingMessage('TV display paired. Its heartbeat should appear shortly.')
-    } catch (actionError) {
-      setPairingError(actionError.message)
-    } finally {
-      setPairingBusy(false)
-    }
-  }
-
-  async function revokeDisplaySessions() {
-    setPairingBusy(true)
-    setPairingMessage('')
-    setPairingError('')
-    try {
-      const count = await onRevokeDisplaySessions()
-      setPairingMessage(
-        `${count} display session${count === 1 ? '' : 's'} revoked. Pair the TV again to restore its heartbeat.`,
-      )
-    } catch (actionError) {
-      setPairingError(actionError.message)
-    } finally {
-      setPairingBusy(false)
-    }
-  }
 
   return (
     <section className="admin-health">
@@ -111,6 +73,7 @@ function SystemHealthPage({
                   ? new Date(health.publicDisplay.lastHeartbeatAt).toLocaleString()
                   : 'No heartbeat recorded'}
               </small>
+              <small>Active displays: {health.publicDisplay.activeDisplayCount}</small>
             </article>
             <article className="admin-health-card">
               <span>PUSH NOTIFICATIONS</span>
@@ -144,48 +107,6 @@ function SystemHealthPage({
               <small>No reset job or last-run timestamp is configured.</small>
             </article>
           </div>
-          <section className="admin-panel admin-health__pairing">
-            <div className="admin-section-heading">
-              <div>
-                <span className="admin-eyebrow">PUBLIC TV AUTHORIZATION</span>
-                <h2>Pair the display</h2>
-              </div>
-            </div>
-            <p className="admin-data-note">
-              Enter the short-lived code shown on the public TV. Only this authenticated System Admin action can authorize its browser key.
-              Active display sessions: {health.publicDisplay.activeSessionCount}.
-            </p>
-            <form className="admin-health__pairing-form" onSubmit={submitDisplayPairing}>
-              <label>
-                TV pairing code
-                <input
-                  autoComplete="off"
-                  maxLength={8}
-                  onChange={(event) => setPairingCode(event.target.value.toUpperCase())}
-                  pattern="[A-HJ-NP-Z2-9]{8}"
-                  required
-                  value={pairingCode}
-                />
-              </label>
-              <button
-                className="admin-button admin-button--primary"
-                disabled={pairingBusy}
-                type="submit"
-              >
-                {pairingBusy ? 'Working…' : 'Authorize TV'}
-              </button>
-              <button
-                className="admin-button admin-button--secondary"
-                disabled={pairingBusy || health.publicDisplay.activeSessionCount === 0}
-                onClick={revokeDisplaySessions}
-                type="button"
-              >
-                Revoke display sessions
-              </button>
-            </form>
-            {pairingMessage && <p className="admin-inline-success" role="status">{pairingMessage}</p>}
-            {pairingError && <p className="admin-inline-error" role="alert">{pairingError}</p>}
-          </section>
           <section className="admin-panel admin-health__windows">
             <div className="admin-section-heading">
               <div><span className="admin-eyebrow">LIVE DATABASE STATE</span><h2>Cashier windows</h2></div>
@@ -520,22 +441,6 @@ export default function AdminDashboard() {
       setHealthLoading(false)
     }
   }, [isSystemAdmin, request])
-
-  const pairPublicDisplay = useCallback(async (pairingCode) => {
-    await request('/admin/system-health/public-display/pairing', {
-      method: 'POST',
-      body: { pairingCode },
-    })
-    await refreshSystemHealth()
-  }, [refreshSystemHealth, request])
-
-  const revokeDisplaySessions = useCallback(async () => {
-    const result = await request('/admin/system-health/public-display/revoke', {
-      method: 'POST',
-    })
-    await refreshSystemHealth()
-    return result.revokedSessionCount
-  }, [refreshSystemHealth, request])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -1018,8 +923,6 @@ export default function AdminDashboard() {
                       error={healthError}
                       health={systemHealth}
                       responseTime={healthResponseTime}
-                      onPairDisplay={pairPublicDisplay}
-                      onRevokeDisplaySessions={revokeDisplaySessions}
                     />
                   )}
 

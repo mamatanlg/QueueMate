@@ -11,18 +11,15 @@ import {
   validateDailyQueueEntryCode,
 } from '../services/daily-queue-entry-code.js'
 import {
-  createDisplayHeartbeatChallenge,
-  createDisplayPairingChallenge,
-  getDisplayPairingStatus,
+  createDisplayHeartbeatCredential,
   recordDisplayHeartbeat,
-} from '../services/public-display-session-service.js'
+} from '../services/public-display-heartbeat-service.js'
 import { registerTicketPushToken } from '../services/push-notification-service.js'
 import { HttpError } from '../middleware/http-error.js'
 import {
   dailyQueueEntryCodeSchema,
-  displayHeartbeatSchema,
-  displayPairingSchema,
-  displaySessionParamsSchema,
+  displayHeartbeatBodySchema,
+  displayHeartbeatParamsSchema,
   issueTicketSchema,
   ticketPushTokenSchema,
   ticketStatusSchema,
@@ -59,26 +56,26 @@ const dailyCodeRateLimit = rateLimit({
   },
 })
 
-const displaySessionRateLimit = rateLimit({
+const displayHeartbeatRateLimit = rateLimit({
   windowMs: 60 * 1000,
-  limit: 30,
+  limit: 60,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   handler: (_request, response) => {
     response.status(429).json({
-      error: { status: 429, message: 'Too many display session requests' },
+      error: { status: 429, message: 'Too many display heartbeat requests' },
     })
   },
 })
 
-const displayPairingRateLimit = rateLimit({
+const displayCredentialRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   handler: (_request, response) => {
     response.status(429).json({
-      error: { status: 429, message: 'Too many display pairing requests' },
+      error: { status: 429, message: 'Too many display setup requests' },
     })
   },
 })
@@ -87,53 +84,25 @@ export function createPublicRoutes({ database }) {
   const router = Router()
 
   router.post(
-    '/display-sessions',
-    displayPairingRateLimit,
-    validateRequest({ body: displayPairingSchema.shape.body }),
-    async (request, response) => {
-      response.status(201).json(await createDisplayPairingChallenge({
-        database,
-        publicKey: request.validated.body.publicKey,
-      }))
-    },
-  )
-
-  router.get(
-    '/display-sessions/:sessionId',
-    displaySessionRateLimit,
-    validateRequest({ params: displaySessionParamsSchema.shape.params }),
-    async (request, response) => {
-      response.status(200).json(await getDisplayPairingStatus({
-        database,
-        sessionId: request.validated.params.sessionId,
-      }))
+    '/display-heartbeats',
+    displayCredentialRateLimit,
+    async (_request, response) => {
+      response.status(201).json(await createDisplayHeartbeatCredential({ database }))
     },
   )
 
   router.post(
-    '/display-sessions/:sessionId/heartbeat-challenge',
-    displaySessionRateLimit,
-    validateRequest({ params: displaySessionParamsSchema.shape.params }),
-    async (request, response) => {
-      response.status(200).json(await createDisplayHeartbeatChallenge({
-        database,
-        sessionId: request.validated.params.sessionId,
-      }))
-    },
-  )
-
-  router.post(
-    '/display-sessions/:sessionId/heartbeat',
-    displaySessionRateLimit,
+    '/display-heartbeats/:displayId/heartbeat',
+    displayHeartbeatRateLimit,
     validateRequest({
-      params: displaySessionParamsSchema.shape.params,
-      body: displayHeartbeatSchema.shape.body,
+      params: displayHeartbeatParamsSchema.shape.params,
+      body: displayHeartbeatBodySchema.shape.body,
     }),
     async (request, response) => {
       response.status(200).json(await recordDisplayHeartbeat({
         database,
-        sessionId: request.validated.params.sessionId,
-        ...request.validated.body,
+        displayId: request.validated.params.displayId,
+        token: request.validated.body.token,
       }))
     },
   )

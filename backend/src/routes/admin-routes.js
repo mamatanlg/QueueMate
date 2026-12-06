@@ -1,5 +1,4 @@
 import { Router } from 'express'
-import rateLimit from 'express-rate-limit'
 import {
   authenticateAdmin,
   authorizeSystemAdmin,
@@ -17,10 +16,6 @@ import {
 } from '../services/admin-service.js'
 import { listAuditLogs } from '../services/audit-service.js'
 import {
-  authorizeDisplayPairingCode,
-  revokeDisplaySessions,
-} from '../services/public-display-session-service.js'
-import {
   getDatabaseRoleDiagnostic,
   getSystemHealth,
 } from '../services/system-health-service.js'
@@ -28,18 +23,10 @@ import {
   cashierIdSchema,
   cashierStatusSchema,
   createCashierSchema,
-  displayPairingCodeSchema,
   updateCashierSchema,
   windowAvailabilitySchema,
   windowIdSchema,
 } from '../validation/schemas.js'
-
-const displayPairingAuthorizationRateLimit = rateLimit({
-  windowMs: 60 * 1000,
-  limit: 10,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-})
 
 export function createAdminRoutes({ database, sessionSecret }) {
   const router = Router()
@@ -154,27 +141,6 @@ export function createAdminRoutes({ database, sessionSecret }) {
     authorizeSystemAdmin(),
     async (_request, response) => {
       response.status(200).json(await getDatabaseRoleDiagnostic(database))
-    },
-  )
-
-  router.post(
-    '/system-health/public-display/pairing',
-    displayPairingAuthorizationRateLimit,
-    authorizeSystemAdmin(),
-    validateRequest({ body: displayPairingCodeSchema.shape.body }),
-    async (request, response) => {
-      response.status(200).json(await authorizeDisplayPairingCode({
-        database,
-        pairingCode: request.validated.body.pairingCode,
-      }))
-    },
-  )
-
-  router.post(
-    '/system-health/public-display/revoke',
-    authorizeSystemAdmin(),
-    async (_request, response) => {
-      response.status(200).json(await revokeDisplaySessions({ database }))
     },
   )
 

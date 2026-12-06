@@ -53,7 +53,7 @@ export async function getDatabaseRoleDiagnostic(database) {
         ('007', 'notification_push_deliveries'),
         ('007', 'system_health_heartbeats'),
         ('007', 'system_health_errors'),
-        ('008', 'public_display_sessions')
+        ('009', 'public_display_heartbeats')
     )
     SELECT current_user::text AS current_user,
            role.rolbypassrls,
@@ -98,7 +98,7 @@ export async function getSystemHealth({ database, now = Date.now() }) {
     databaseResult,
     operationsResult,
     heartbeatResult,
-    displaySessionResult,
+    displayHeartbeatResult,
     pushResult,
     errorResult,
   ] = (
@@ -160,12 +160,13 @@ export async function getSystemHealth({ database, now = Date.now() }) {
       database.query(
         `SELECT
            COUNT(*) FILTER (
-             WHERE status = 'active' AND revoked_at IS NULL
-           )::integer AS active_session_count,
+             WHERE last_seen_at >= NOW() - INTERVAL '90 seconds'
+               AND last_seen_at <= NOW()
+           )::integer AS active_display_count,
            MAX(last_seen_at) FILTER (
-             WHERE status = 'active' AND revoked_at IS NULL
+             WHERE last_seen_at <= NOW()
            ) AS last_seen_at
-         FROM public_display_sessions`,
+         FROM public_display_heartbeats`,
       ),
       database.query(`
         SELECT
@@ -203,11 +204,9 @@ export async function getSystemHealth({ database, now = Date.now() }) {
     failed: push.failed_last_24_hours,
     now,
   })
-  const displaySeen = displaySessionResult[0]?.last_seen_at
-  const activeDisplaySessionCount = displaySessionResult[0]?.active_session_count ?? 0
-  const displayStatus = activeDisplaySessionCount === 0
-    ? 'unknown'
-    : isRecent(displaySeen, now) ? 'connected' : 'disconnected'
+  const displaySeen = displayHeartbeatResult[0]?.last_seen_at
+  const activeDisplayCount = displayHeartbeatResult[0]?.active_display_count ?? 0
+  const displayStatus = activeDisplayCount > 0 ? 'connected' : 'disconnected'
   const databaseStatus = databaseResult[0]?.connected === 1
     ? 'connected'
     : 'unavailable'
@@ -241,7 +240,7 @@ export async function getSystemHealth({ database, now = Date.now() }) {
     publicDisplay: {
       status: displayStatus,
       lastHeartbeatAt: displaySeen ?? null,
-      activeSessionCount: activeDisplaySessionCount,
+      activeDisplayCount,
     },
     cashierWindows: operation.windows,
     pushNotifications: {
