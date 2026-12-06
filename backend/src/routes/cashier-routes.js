@@ -6,6 +6,7 @@ import {
   finishCurrentTicket,
   getDailyCashierSummary,
   getCashierWindow,
+  getCurrentCallNotificationStatus,
   getWaitingQueue,
   repeatCurrentCall,
   setWindowAvailability,
@@ -59,6 +60,13 @@ export function createCashierRoutes({ database, sessionSecret }) {
 
   router.get('/reports/daily', async (_request, response) => {
     response.status(200).json(await getDailyCashierSummary({ database }))
+  })
+
+  router.get('/current/notification-status', async (request, response) => {
+    response.status(200).json(await getCurrentCallNotificationStatus({
+      database,
+      auth: request.auth,
+    }))
   })
 
   router.patch(

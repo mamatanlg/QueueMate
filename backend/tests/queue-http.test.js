@@ -51,6 +51,8 @@ class QueueHttpDatabase {
   async query(sql, values = []) {
     this.calls.push({ sql, values })
 
+    if (sql.includes('AS registered_device_count')) return { rows: [] }
+
     if (sql.includes('AS completed_count') && sql.includes('AS called_count')) {
       const currentTickets = this.tickets.filter(
         (ticket) => ticket.business_date === businessDate,
@@ -404,6 +406,16 @@ class QueueHttpDatabase {
       && sql.includes('SET assigned_window_id = $2')) {
       this.staff.assigned_window_id = values[1]
       return { rows: [] }
+    }
+    if (sql.includes('UPDATE cashier_windows')
+      && sql.includes('SET availability_status = $2')) {
+      this.window.availability_status = values[1]
+      return {
+        rows: [{
+          window_number: this.window.window_number,
+          availability_status: this.window.availability_status,
+        }],
+      }
     }
     if (sql.includes('FOR UPDATE OF q') && !sql.includes("status = 'serving'")) {
       const ticket = this.tickets
@@ -796,6 +808,17 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
     callAttempt: 1,
     callId: database.callHistory[0].id,
   })
+  const phoneStatus = await requestJson(
+    origin,
+    '/api/v1/cashier/current/notification-status',
+    { token },
+  )
+  assert.equal(phoneStatus.status, 200)
+  assert.equal(phoneStatus.body, null)
+  const phoneStatusQuery = database.calls.find(({ sql }) => (
+    sql.includes('AS registered_device_count')
+  ))
+  assert.deepEqual(phoneStatusQuery.values, ['window-2'])
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 4).status, 'serving')
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 6).status, 'waiting')
   assert.deepEqual(database.notifications.map(({ alert_type }) => alert_type), [
@@ -871,6 +894,11 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
       assert.equal(database.callHistory.length, 2)
     }
   }
+  assert.deepEqual(
+    events.filter(({ event }) => event === 'ticket:called')
+      .map(({ payload }) => payload.callAttempt),
+    [1, 2, 3],
+  )
 
   const completed = await requestJson(origin, '/api/v1/cashier/current/complete', {
     method: 'POST',
@@ -879,6 +907,10 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   assert.equal(completed.status, 200)
   assert.equal(completed.body.status, 'completed')
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 4).status, 'completed')
+  assert.equal(database.tickets.find(({ queue_number }) => queue_number === 6).status, 'waiting')
+  assert.equal(database.callHistory.filter(({ ticketId }) => (
+    ticketId === database.tickets.find(({ queue_number }) => queue_number === 6).id
+  )).length, 0)
   const finishedCallRetry = await requestJson(origin, '/api/v1/cashier/current/call', {
     method: 'POST',
     token,
@@ -922,6 +954,12 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   })
   assert.equal(nextForSkip.status, 200)
   assert.equal(nextForSkip.body.ticketNumber, '006')
+  const earlySkip = await requestJson(origin, '/api/v1/cashier/current/skip', {
+    method: 'POST',
+    token,
+  })
+  assert.equal(earlySkip.status, 409)
+  assert.equal(skipTarget.status, 'serving')
   const skipCallKey = randomUUID()
   for (const expectedAttempt of [2, 3]) {
     const repeatedCall = await requestJson(origin, '/api/v1/cashier/current/call', {
@@ -942,6 +980,12 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
       assert.equal(retry.status, 200)
       assert.equal(retry.body.callId, repeatedCall.body.callId)
       assert.equal(database.callHistory.length, 5)
+      const skipAfterTwoCalls = await requestJson(origin, '/api/v1/cashier/current/skip', {
+        method: 'POST',
+        token,
+      })
+      assert.equal(skipAfterTwoCalls.status, 409)
+      assert.equal(skipTarget.status, 'serving')
     }
   }
   const skipped = await requestJson(origin, '/api/v1/cashier/current/skip', {
@@ -1091,6 +1135,42 @@ test('HTTP Call Next rejects an unavailable window without claiming a ticket', a
     message: 'Window is unavailable',
   })
   assert.equal(database.tickets[0].status, 'waiting')
+})
+
+test('marking a window unavailable preserves its active ticket and history', async (t) => {
+  const activeTicket = makeTicket(4, { status: 'serving', windowId: 'window-2' })
+  const database = new QueueHttpDatabase({ tickets: [activeTicket] })
+  const { origin } = await createHttpFixture(t, database)
+  const token = await loginCashier(origin)
+
+  const unavailable = await requestJson(origin, '/api/v1/cashier/window/status', {
+    method: 'PATCH',
+    token,
+    body: { availabilityStatus: 'unavailable' },
+  })
+  assert.equal(unavailable.status, 200)
+  assert.equal(database.tickets[0].status, 'serving')
+  assert.equal(database.callHistory.length, 0)
+  assert.equal(database.calls.some(({ sql }) => (
+    sql.includes('UPDATE queue_tickets') || sql.includes('INSERT INTO queue_history')
+  )), false)
+
+  const queueNext = await requestJson(origin, '/api/v1/cashier/queue/next', {
+    method: 'POST',
+    token,
+    body: { idempotencyKey: randomUUID() },
+  })
+  assert.equal(queueNext.status, 409)
+  assert.equal(database.tickets[0].status, 'serving')
+
+  const available = await requestJson(origin, '/api/v1/cashier/window/status', {
+    method: 'PATCH',
+    token,
+    body: { availabilityStatus: 'available' },
+  })
+  assert.equal(available.status, 200)
+  assert.equal(database.tickets[0].status, 'serving')
+  assert.equal(available.body.status, 'available')
 })
 
 test('unassigned cashier can list and securely select an available window', async (t) => {

@@ -355,6 +355,103 @@ export async function getCashierWindow({ database, auth }) {
   }
 }
 
+export async function getCurrentCallNotificationStatus({ database, auth }) {
+  if (!auth.assigned_window_id) return null
+
+  const result = await database.query(
+    `WITH active_ticket AS (
+       SELECT q.id
+       FROM queue_tickets q
+       WHERE q.window_id = $1
+         AND q.status = 'serving'
+         AND q.business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
+       LIMIT 1
+     ),
+     call_state AS (
+       SELECT active_ticket.id AS ticket_id,
+              COUNT(history.id)::integer AS attempt_count
+       FROM active_ticket
+       LEFT JOIN queue_history history
+         ON history.ticket_id = active_ticket.id
+        AND history.action = 'called'
+       GROUP BY active_ticket.id
+     ),
+     current_notification AS (
+       SELECT call_state.ticket_id,
+              call_state.attempt_count,
+              notification.id AS notification_id
+       FROM call_state
+       LEFT JOIN notifications notification
+         ON notification.ticket_id = call_state.ticket_id
+        AND notification.alert_type = CASE call_state.attempt_count
+          WHEN 1 THEN 'called'
+          WHEN 2 THEN 'called_repeat'
+          WHEN 3 THEN 'called_final'
+        END
+     )
+     SELECT current_notification.attempt_count,
+            (
+              SELECT COUNT(*)::integer
+              FROM ticket_push_subscriptions subscription
+              WHERE subscription.ticket_id = current_notification.ticket_id
+                AND subscription.is_active = true
+            ) AS registered_device_count,
+            COALESCE(deliveries.delivery_count, 0) AS delivery_count,
+            COALESCE(deliveries.accepted_count, 0) AS accepted_count,
+            COALESCE(deliveries.receipt_confirmed_count, 0)
+              AS receipt_confirmed_count,
+            COALESCE(deliveries.failed_count, 0) AS failed_count,
+            COALESCE(deliveries.pending_count, 0) AS pending_count
+     FROM current_notification
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*)::integer AS delivery_count,
+              COUNT(*) FILTER (
+                WHERE delivery.delivery_status = 'accepted'
+              )::integer AS accepted_count,
+              COUNT(*) FILTER (
+                WHERE delivery.delivery_status = 'delivered'
+              )::integer AS receipt_confirmed_count,
+              COUNT(*) FILTER (
+                WHERE delivery.delivery_status = 'failed'
+              )::integer AS failed_count,
+              COUNT(*) FILTER (
+                WHERE delivery.delivery_status IN ('pending', 'sending')
+              )::integer AS pending_count
+       FROM notification_push_deliveries delivery
+       WHERE delivery.notification_id = current_notification.notification_id
+     ) deliveries ON true`,
+    [auth.assigned_window_id],
+  )
+
+  const status = result.rows[0]
+  if (!status || status.attempt_count === 0) return null
+
+  let deliveryStatus
+  if (status.receipt_confirmed_count > 0) {
+    deliveryStatus = 'receipt_confirmed'
+  } else if (status.accepted_count > 0) {
+    deliveryStatus = 'accepted_by_provider'
+  } else if (status.pending_count > 0) {
+    deliveryStatus = 'pending'
+  } else if (status.delivery_count > 0) {
+    deliveryStatus = 'failed'
+  } else if (status.registered_device_count === 0) {
+    deliveryStatus = 'no_registered_device'
+  } else {
+    deliveryStatus = 'pending'
+  }
+
+  return {
+    status: deliveryStatus,
+    registeredDeviceCount: status.registered_device_count,
+    deliveryCount: status.delivery_count,
+    acceptedCount: status.accepted_count,
+    receiptConfirmedCount: status.receipt_confirmed_count,
+    failedCount: status.failed_count,
+    pendingCount: status.pending_count,
+  }
+}
+
 export async function getWaitingQueue({ database }) {
   const result = await database.query(`
     WITH business_day AS (

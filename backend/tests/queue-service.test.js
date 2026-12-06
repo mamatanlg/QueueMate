@@ -5,6 +5,7 @@ import {
   callNext,
   finishCurrentTicket,
   getCashierWindow,
+  getCurrentCallNotificationStatus,
   getDailyCashierSummary,
   getPublicQueue,
   getTicketStatus,
@@ -441,6 +442,106 @@ test('cashier daily summary separates completed, skipped, and called tickets by 
   assert.match(query, /status = 'completed'/)
   assert.match(query, /status = 'skipped'/)
   assert.match(query, /called_at IS NOT NULL/)
+})
+
+test('phone notification status uses per-device receipts and identifies every delivery state', async () => {
+  const auth = { assigned_window_id: 'window-2' }
+  const cases = [
+    {
+      expected: 'no_registered_device',
+      row: {
+        attempt_count: 1,
+        registered_device_count: 0,
+        delivery_count: 0,
+        accepted_count: 0,
+        receipt_confirmed_count: 0,
+        failed_count: 0,
+        pending_count: 0,
+      },
+    },
+    {
+      expected: 'pending',
+      row: {
+        attempt_count: 1,
+        registered_device_count: 1,
+        delivery_count: 1,
+        accepted_count: 0,
+        receipt_confirmed_count: 0,
+        failed_count: 0,
+        pending_count: 1,
+      },
+    },
+    {
+      expected: 'accepted_by_provider',
+      row: {
+        attempt_count: 2,
+        registered_device_count: 1,
+        delivery_count: 1,
+        accepted_count: 1,
+        receipt_confirmed_count: 0,
+        failed_count: 0,
+        pending_count: 0,
+      },
+    },
+    {
+      expected: 'receipt_confirmed',
+      row: {
+        attempt_count: 3,
+        registered_device_count: 1,
+        delivery_count: 1,
+        accepted_count: 0,
+        receipt_confirmed_count: 1,
+        failed_count: 0,
+        pending_count: 0,
+      },
+    },
+    {
+      expected: 'failed',
+      row: {
+        attempt_count: 1,
+        registered_device_count: 0,
+        delivery_count: 1,
+        accepted_count: 0,
+        receipt_confirmed_count: 0,
+        failed_count: 1,
+        pending_count: 0,
+      },
+    },
+  ]
+
+  for (const { expected, row } of cases) {
+    let query
+    const database = {
+      async query(sql, values) {
+        query = sql
+        assert.deepEqual(values, [auth.assigned_window_id])
+        return { rows: [{ ticket_id: 'ticket-1', ...row }] }
+      },
+    }
+
+    const status = await getCurrentCallNotificationStatus({ database, auth })
+    assert.equal(status.status, expected)
+    assert.match(query, /business_date = \(NOW\(\) AT TIME ZONE 'Asia\/Manila'\)::date/)
+    assert.match(query, /notification_push_deliveries/)
+    assert.match(query, /delivery_status = 'delivered'/)
+    assert.doesNotMatch(query, /notification\.delivery_status/)
+  }
+})
+
+test('phone notification status is absent without a current ticket or assigned window', async () => {
+  const database = {
+    async query() {
+      return { rows: [] }
+    },
+  }
+  assert.equal(await getCurrentCallNotificationStatus({
+    database,
+    auth: { assigned_window_id: 'window-2' },
+  }), null)
+  assert.equal(await getCurrentCallNotificationStatus({
+    database,
+    auth: { assigned_window_id: null },
+  }), null)
 })
 
 test('call next alerts tickets within the configured waiting-position threshold', async () => {

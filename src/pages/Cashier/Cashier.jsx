@@ -7,6 +7,13 @@ import {
   formatManilaBusinessDate,
   formatManilaTime,
 } from '../../utils/manila-date'
+import {
+  clearCallIdempotencyKey,
+  getCallIdempotencyKey,
+  getPhoneNotificationStatusLabel,
+  getPreparedTicket,
+  isSkipAvailable,
+} from './cashier-workflow'
 import './Cashier.css'
 
 const navigationItems = [
@@ -181,6 +188,7 @@ function CashierDashboard() {
   const [activity, setActivity] = useState([])
   const [dailySummary, setDailySummary] = useState(null)
   const [reportingError, setReportingError] = useState('')
+  const [phoneNotificationStatus, setPhoneNotificationStatus] = useState(null)
   const [view, setView] = useState('counter')
   const [loading, setLoading] = useState(true)
   const [dataLoaded, setDataLoaded] = useState(false)
@@ -207,6 +215,7 @@ function CashierDashboard() {
         const available = await request('/cashier/windows/available')
         setAvailableWindows(available.windows)
         setWaiting([])
+        setPhoneNotificationStatus(null)
       } else {
         const queue = await request('/cashier/queue')
         setAvailableWindows([])
@@ -230,10 +239,23 @@ function CashierDashboard() {
         setApiAvailability(apiAvailabilityAfterError(summaryError))
       }
 
+      if (currentAccount.window) {
+        try {
+          setPhoneNotificationStatus(
+            await request('/cashier/current/notification-status'),
+          )
+        } catch (statusError) {
+          if (statusError.status === 401) throw statusError
+          setPhoneNotificationStatus({ status: 'unavailable' })
+          setApiAvailability(apiAvailabilityAfterError(statusError))
+        }
+      }
+
       setDataLoaded(true)
       setNow(new Date())
     } catch (loadError) {
       setApiAvailability(apiAvailabilityAfterError(loadError))
+      setPhoneNotificationStatus({ status: 'unavailable' })
       if (loadError.status !== 401) setError(loadError.message)
     } finally {
       if (showLoading) setLoading(false)
@@ -291,9 +313,11 @@ function CashierDashboard() {
     ? {
         number: windowInfo.currentTicketNumber,
         type: windowInfo.currentTransactionType ?? 'Transaction',
+        businessDate: windowInfo.currentTicketBusinessDate ?? windowInfo.businessDate,
         callAttempts: windowInfo.currentCallAttempts ?? 0,
       }
     : null
+  const preparedTicket = getPreparedTicket(currentTicket, waiting)
   const currentTicketIsToday = Boolean(
     currentTicket
     && windowInfo.currentTicketBusinessDate
@@ -333,11 +357,38 @@ function CashierDashboard() {
   async function runTicketAction(path, action, body) {
     setPending(true)
     setError('')
+    const isCallAction = path.endsWith('/call') || path.endsWith('/queue/next')
+    const callContext = {
+      cashierId: cashier?.username,
+      windowId: windowInfo?.number,
+      ticket: currentTicket ?? preparedTicket,
+    }
     try {
-      const result = await request(path, { method: 'POST', ...(body ? { body } : {}) })
-      if (path.endsWith('/call') || path.endsWith('/queue/next')) {
+      let requestBody = body
+      let idempotencyKey
+      if (isCallAction) {
+        idempotencyKey = getCallIdempotencyKey(
+          window.sessionStorage,
+          callContext,
+        )
+        requestBody = {
+          ...(body ?? {}),
+          idempotencyKey,
+        }
+      }
+
+      const result = await request(path, {
+        method: 'POST',
+        ...(requestBody ? { body: requestBody } : {}),
+      })
+      if (isCallAction) {
         setCallCooldownUntil(Date.now() + 5000)
         action = `Call attempt ${result.callAttempt}`
+        clearCallIdempotencyKey(
+          window.sessionStorage,
+          callContext,
+          idempotencyKey,
+        )
       }
       recordActivity(action, {
         number: result.ticketNumber,
@@ -345,7 +396,9 @@ function CashierDashboard() {
       })
       await refresh(false)
     } catch (actionError) {
-      setApiAvailability(apiAvailabilityAfterError(actionError))
+      if (typeof actionError.status === 'number') {
+        setApiAvailability(apiAvailabilityAfterError(actionError))
+      }
       if (actionError.status === 429) setCallCooldownUntil(Date.now() + 5000)
       if (actionError.status !== 401) setError(actionError.message)
     } finally {
@@ -627,85 +680,103 @@ function CashierDashboard() {
                   <div className="cashier-card-heading">
                     <div>
                       <span className="cashier-eyebrow cashier-eyebrow--light">
-                        {previousDateTicket ? 'UNRESOLVED PRIOR-DAY TICKET' : 'NOW SERVING'}
+                        {previousDateTicket
+                          ? 'UNRESOLVED PRIOR-DAY TICKET'
+                          : currentTicket ? 'NOW SERVING' : 'PREPARED NEXT'}
                       </span>
-                      <h2>Current ticket</h2>
+                      <h2>{currentTicket ? 'Current ticket' : 'Next ticket'}</h2>
                     </div>
-                    <span className={`cashier-serving-badge ${currentTicket ? '' : 'is-idle'}`}><i />{currentTicket ? 'In service' : 'Ready for next'}</span>
+                    <span className={`cashier-serving-badge ${currentTicket ? '' : 'is-idle'}`}>
+                      <i />{currentTicket ? 'In service' : preparedTicket ? 'Prepared' : 'No waiting tickets'}
+                    </span>
                   </div>
-                  {currentTicket ? (
-                    <>
+                  {preparedTicket ? (
+                    <div className="cashier-prepared-ticket">
                       <div className="cashier-ticket-display">
-                        <div className="cashier-ticket-display__number">{currentTicket.number}</div>
-                        <span className={`cashier-type-pill cashier-type-pill--large ${currentTicket.type === 'SOA' ? 'cashier-type-pill--blue' : currentTicket.type === 'Payment' ? 'cashier-type-pill--teal' : 'cashier-type-pill--violet'}`}>
-                          {currentTicket.type}
+                        <div className="cashier-ticket-display__number">{preparedTicket.number}</div>
+                        <span className={`cashier-type-pill cashier-type-pill--large ${preparedTicket.type === 'SOA' ? 'cashier-type-pill--blue' : preparedTicket.type === 'Payment' ? 'cashier-type-pill--teal' : 'cashier-type-pill--violet'}`}>
+                          {preparedTicket.type}
                         </span>
                         <span className="cashier-ticket-display__called">
-                          {previousDateTicket
-                            ? `Business date ${windowInfo.currentTicketBusinessDate}`
-                            : 'Currently assigned to this window'}
+                          {currentTicket
+                            ? previousDateTicket
+                              ? `Business date ${windowInfo.currentTicketBusinessDate}`
+                              : 'Currently assigned to this window'
+                            : 'Next eligible ticket in oldest-first order'}
                         </span>
                       </div>
                       {previousDateTicket ? (
                         <p className="cashier-action-hint cashier-stale-ticket-warning">
                           This ticket is not from today. Its status cannot be changed here; request an administrator to resolve it.
                         </p>
-                      ) : (
+                      ) : null}
+                      {currentTicket && currentTicketIsToday && (
                         <>
                           <p className="cashier-call-attempts">
                             CALL ATTEMPTS: {currentTicket.callAttempts} / 3
                           </p>
-                          <div className="cashier-current-actions">
-                          <button
-                            className="cashier-button cashier-button--complete"
-                            type="button"
-                            onClick={() => runTicketAction('/cashier/current/complete', 'Completed')}
-                            disabled={pending || !currentTicketIsToday}
-                          >
-                            <Icon name="check" size={18} /> Done
-                          </button>
-                          <button
-                            className="cashier-button cashier-button--skip"
-                            type="button"
-                            onClick={() => runTicketAction('/cashier/current/skip', 'Skipped')}
-                            disabled={pending || !currentTicketIsToday || currentTicket.callAttempts < 3}
-                          >
-                            Skip
-                          </button>
-                          </div>
+                          {currentTicket.callAttempts > 0 && (
+                            <div className="cashier-notification-status" role="status">
+                              <strong>Phone notification:</strong>{' '}
+                              {getPhoneNotificationStatusLabel(phoneNotificationStatus)}
+                              <small>
+                                A provider receipt does not confirm the student viewed the notification.
+                              </small>
+                            </div>
+                          )}
                         </>
                       )}
-                    </>
+                    </div>
                   ) : (
                     <div className="cashier-empty-current">
                       <span className="cashier-empty-current__icon"><Icon name="counter" size={25} /></span>
-                      <strong>No ticket is being served</strong>
-                      <p>Call the next ticket when you’re ready.</p>
+                      <strong>No ticket is prepared</strong>
+                      <p>The waiting queue is clear.</p>
                     </div>
                   )}
-                  <button
-                    className="cashier-button cashier-button--primary cashier-call-next"
-                    type="button"
-                    onClick={() => runTicketAction(
-                      currentTicket ? '/cashier/current/call' : '/cashier/queue/next',
-                      'Called',
-                      { idempotencyKey: crypto.randomUUID() },
+                  <div className="cashier-current-actions">
+                    <button
+                      className="cashier-button cashier-button--complete"
+                      type="button"
+                      onClick={() => runTicketAction('/cashier/current/complete', 'Completed')}
+                      disabled={pending || loading || !currentTicketIsToday}
+                    >
+                      <Icon name="check" size={18} /> DONE
+                    </button>
+                    <button
+                      className="cashier-button cashier-button--primary cashier-call-next"
+                      type="button"
+                      onClick={() => runTicketAction(
+                        currentTicket ? '/cashier/current/call' : '/cashier/queue/next',
+                        'Called',
+                      )}
+                      disabled={pending || loading || !preparedTicket || (currentTicket
+                        ? !currentTicketIsToday
+                          || currentTicket.callAttempts >= 3
+                          || callCooldownSeconds > 0
+                        : !available)}
+                    >
+                      <Icon name="bell" size={18} /> CALL / RECALL
+                    </button>
+                    {currentTicket && currentTicketIsToday
+                      && isSkipAvailable(currentTicket.callAttempts) && (
+                        <button
+                          className="cashier-button cashier-button--skip"
+                          type="button"
+                          onClick={() => runTicketAction('/cashier/current/skip', 'Skipped')}
+                          disabled={pending || loading}
+                        >
+                          SKIP
+                        </button>
                     )}
-                    disabled={pending || loading || (currentTicket
-                      ? !currentTicketIsToday
-                        || currentTicket.callAttempts >= 3
-                        || callCooldownSeconds > 0
-                      : !available || waiting.length === 0)}
-                  >
-                    <Icon name="bell" size={18} /> CALL / NOTIFY STUDENT
-                  </button>
+                  </div>
                   {currentTicket && currentTicket.callAttempts < 3 && callCooldownSeconds > 0 && (
                     <p className="cashier-action-hint" role="status">
                       Next call available in {callCooldownSeconds} seconds.
                     </p>
                   )}
                   {currentTicket && currentTicket.callAttempts >= 3 && (
-                    <p className="cashier-action-hint">Three calls completed. You may now skip the ticket if needed.</p>
+                    <p className="cashier-action-hint">Three calls were successfully processed. You may now skip the ticket if needed.</p>
                   )}
                   {!currentTicket && !available && <p className="cashier-action-hint">Mark this window available before calling the next ticket.</p>}
                   {!currentTicket && available && waiting.length === 0 && <p className="cashier-action-hint">There are no waiting tickets today.</p>}

@@ -194,8 +194,11 @@
 .cashier-button--complete:hover { background: #0f875f; }
 .cashier-button--skip { border-color: #e4e9ef; background: #fff; color: #67768b; }
 .cashier-button--skip:hover { border-color: #f1b6a8; background: #fff9f7; color: #b55f4b; }
+.cashier-current-actions > .cashier-button--skip { grid-column: 1 / -1; }
 .cashier-call-next { width: 100%; }
 .cashier-action-hint { margin-top: 9px; color: #9aa5b3; font-size: 9px; text-align: center; }
+.cashier-notification-status { display: grid; gap: 3px; margin: 0 0 12px; color: #59697f; font-size: 10px; text-align: center; }
+.cashier-notification-status small { color: #8995a5; font-size: 9px; }
 .cashier-empty-current { min-height: 159px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; margin: 17px 0 15px; border: 1px dashed #dce5f1; border-radius: 10px; background: #fafcff; }
 .cashier-empty-current__icon { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 3px; border-radius: 50%; background: #edf4ff; color: #6886b5; }
 .cashier-empty-current strong { color: #42536c; font-size: 12px; }
@@ -320,6 +323,8 @@
 .cashier-button--complete:hover { background: #292681; }
 .cashier-button--skip { border-color: #deddec; background: #eeedf6; color: #424356; }
 .cashier-button--skip:hover { border-color: #bfc0cc; background: #e3e0f3; color: #242075; }
+.cashier-notification-status { color: #4f5064; }
+.cashier-notification-status small { color: #77788b; }
 .cashier-empty-current { border-color: #c9c6e4; background: #f8f7fc; }
 .cashier-empty-current__icon { background: #e3e0f3; color: #3431a5; }
 .cashier-empty-current strong { color: #303044; }
@@ -517,6 +522,8 @@
 .cashier-button--complete:hover { background: #102FAE; }
 .cashier-button--skip { border-color: var(--cw-border); background: #fff; color: #173CCB; }
 .cashier-button--skip:hover { border-color: #173CCB; background: #EDF2FF; color: #173CCB; }
+.cashier-notification-status { color: #425779; }
+.cashier-notification-status small { color: #637493; }
 .cashier-empty-current { border-color: #C6D3F5; background: #F8FAFF; }
 .cashier-empty-current strong { color: #173CCB; }
 .cashier-text-button, .cashier-text-button:hover { color: #173CCB; }
