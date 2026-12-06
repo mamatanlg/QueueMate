@@ -921,12 +921,18 @@ test('database username conflicts return a specific duplicate message', async (t
 test('database read failures return service unavailable and log safe diagnostics', async (t) => {
   const database = new AdminHttpDatabase()
   database.staffListFailure = Object.assign(
-    new Error('private database message'),
+    new Error('syntax error at or near "missing_table"'),
     {
-      code: '08006',
+      code: '42601',
+      position: '37',
+      where: 'PL/pgSQL function example() line 2 at SQL statement',
       constraint: 'staff_read_constraint',
       table: 'staff',
       column: 'password_hash',
+      parameters: ['secret-parameter'],
+      password: 'secret-password',
+      token: 'secret-token',
+      connectionString: 'postgres://secret-connection',
     },
   )
   const server = await startTestServer(database)
@@ -943,13 +949,19 @@ test('database read failures return service unavailable and log safe diagnostics
     response.body.error.message,
     'A database operation failed. Please try again; contact an administrator if it continues.',
   )
-  assert.doesNotMatch(JSON.stringify(response.body), /private database message|password_hash/)
+  assert.doesNotMatch(
+    JSON.stringify(response.body),
+    /syntax error|password_hash|secret-/,
+  )
   assert.deepEqual(logs, [
     [
       'Database operation failed',
       {
         name: 'Error',
-        code: '08006',
+        code: '42601',
+        message: 'syntax error at or near "missing_table"',
+        position: '37',
+        where: 'PL/pgSQL function example() line 2 at SQL statement',
         constraint: 'staff_read_constraint',
         table: 'staff',
         column: 'password_hash',

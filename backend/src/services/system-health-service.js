@@ -136,19 +136,19 @@ export async function getSystemHealth({ database, now = Date.now() }) {
           ) AS serving_ticket_count,
           COALESCE((
             SELECT json_agg(json_build_object(
-              'windowNumber', window.window_number,
+              'windowNumber', cw.window_number,
               'status', CASE
-                WHEN NOT window.is_active THEN 'unavailable'
-                ELSE window.availability_status
+                WHEN NOT cw.is_active THEN 'unavailable'
+                ELSE cw.availability_status
               END,
               'serving', ticket.id IS NOT NULL
-            ) ORDER BY window.window_number)
-            FROM cashier_windows window
+            ) ORDER BY cw.window_number)
+            FROM cashier_windows cw
             LEFT JOIN queue_tickets ticket
-              ON ticket.window_id = window.id
+              ON ticket.window_id = cw.id
              AND ticket.status = 'serving'
              AND ticket.business_date = business_day.day
-            WHERE window.window_number BETWEEN 1 AND 4
+            WHERE cw.window_number BETWEEN 1 AND 4
           ), '[]'::json) AS windows
         FROM business_day
       `),

@@ -8,8 +8,13 @@ function isDatabaseError(error) {
 }
 
 function databaseErrorMetadata(error) {
+  const fields = ['name', 'code', 'constraint', 'table', 'column']
+  if (/^[0-9A-Z]{5}$/.test(error.code)) {
+    fields.push('message', 'position', 'where')
+  }
+
   return Object.fromEntries(
-    ['name', 'code', 'constraint', 'table', 'column']
+    fields
       .filter((key) => typeof error[key] === 'string')
       .map((key) => [key, error[key]]),
   )
