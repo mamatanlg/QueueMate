@@ -974,7 +974,10 @@ export default function App() {
             </TouchableOpacity>
           </ScrollView>
         ) : flow.screen === 'ticket' && ticket ? (
-          <View style={styles.content}>
+          <ScrollView
+            contentContainerStyle={styles.ticketContent}
+            style={styles.ticketScroll}
+          >
             <TouchableOpacity
               accessibilityRole="button"
               onPress={() => dispatchFlow({ type: 'open-monitoring' })}
@@ -1033,7 +1036,7 @@ export default function App() {
             >
               <Text style={styles.primaryButtonText}>Monitor Queue</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         ) : flow.screen === 'selection' ? (
           <View style={styles.content}>
             <TouchableOpacity
@@ -1333,6 +1336,15 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 24,
     paddingTop: 38,
+  },
+  ticketScroll: {
+    flex: 1,
+  },
+  ticketContent: {
+    flexGrow: 1,
+    paddingHorizontal: 24,
+    paddingTop: 38,
+    paddingBottom: Platform.OS === 'android' ? 48 : 24,
   },
   monitorScroll: {
     flex: 1,
