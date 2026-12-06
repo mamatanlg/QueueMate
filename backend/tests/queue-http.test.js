@@ -51,6 +51,20 @@ class QueueHttpDatabase {
   async query(sql, values = []) {
     this.calls.push({ sql, values })
 
+    if (sql.includes('AS completed_count') && sql.includes('AS called_count')) {
+      const currentTickets = this.tickets.filter(
+        (ticket) => ticket.business_date === businessDate,
+      )
+      return {
+        rows: [{
+          business_date: businessDate,
+          completed_count: currentTickets.filter(({ status }) => status === 'completed').length,
+          skipped_count: currentTickets.filter(({ status }) => status === 'skipped').length,
+          called_count: currentTickets.filter(({ called_at }) => Boolean(called_at)).length,
+        }],
+      }
+    }
+
     if (sql.includes('AS expires_at')) {
       return {
         rows: [{
@@ -379,7 +393,9 @@ class QueueHttpDatabase {
       return {
         rows: this.tickets
           .filter((ticket) => (
-            ticket.window_id === values[0] && ticket.status === 'serving'
+            ticket.window_id === values[0]
+            && ticket.status === 'serving'
+            && ticket.business_date === businessDate
           ))
           .map(({ id }) => ({ id })),
       }
@@ -437,10 +453,12 @@ class QueueHttpDatabase {
       this.notifications.push(notification)
       return { rows: [{ id: randomUUID() }] }
     }
-    if (sql.includes('SELECT q.id, q.business_date, q.queue_number')
+    if (sql.includes('SELECT q.id, q.business_date::text AS business_date')
       && sql.includes("status = 'serving'")) {
       const ticket = this.tickets.find((item) => (
-        item.window_id === values[0] && item.status === 'serving'
+        item.window_id === values[0]
+        && item.status === 'serving'
+        && item.business_date === businessDate
       ))
       return {
         rows: ticket
@@ -454,10 +472,12 @@ class QueueHttpDatabase {
           : [],
       }
     }
-    if (sql.includes('SELECT id, business_date, queue_number')
+    if (sql.includes('SELECT id, business_date::text AS business_date')
       && sql.includes("status = 'serving'")) {
       const ticket = this.tickets.find((item) => (
-        item.window_id === values[0] && item.status === 'serving'
+        item.window_id === values[0]
+        && item.status === 'serving'
+        && item.business_date === businessDate
       ))
       return {
         rows: ticket
@@ -995,6 +1015,60 @@ test('HTTP Call Next selects today and leaves yesterday waiting tickets untouche
   assert.equal(response.body.ticketNumber, '001')
   assert.equal(response.body.businessDate, businessDate)
   assert.equal(yesterday.status, 'waiting')
+})
+
+test('HTTP Call Next ignores a prior-day in-service ticket without altering it', async (t) => {
+  const yesterday = makeTicket(3, {
+    date: '2026-11-12',
+    status: 'serving',
+    windowId: 'window-2',
+  })
+  const today = makeTicket(1)
+  const database = new QueueHttpDatabase({ tickets: [yesterday, today] })
+  const { origin } = await createHttpFixture(t, database)
+  const token = await loginCashier(origin)
+
+  const response = await requestJson(origin, '/api/v1/cashier/queue/next', {
+    method: 'POST',
+    token,
+    body: { idempotencyKey: randomUUID() },
+  })
+
+  assert.equal(response.status, 200)
+  assert.equal(response.body.ticketNumber, '001')
+  const preservedYesterday = database.tickets.find(({ id }) => id === yesterday.id)
+  const calledToday = database.tickets.find(({ id }) => id === today.id)
+  assert.equal(preservedYesterday.status, 'serving')
+  assert.equal(preservedYesterday.window_id, 'window-2')
+  assert.equal(calledToday.status, 'serving')
+  assert.equal(calledToday.window_id, 'window-2')
+})
+
+test('cashier daily reporting endpoint separates called and completed tickets', async (t) => {
+  const completed = makeTicket(1, { status: 'completed' })
+  completed.called_at = '2026-11-13T01:00:00.000Z'
+  const skipped = makeTicket(2, { status: 'skipped' })
+  skipped.called_at = '2026-11-13T01:02:00.000Z'
+  const called = makeTicket(3, { status: 'serving', windowId: 'window-2' })
+  called.called_at = '2026-11-13T01:03:00.000Z'
+  const waiting = makeTicket(4)
+  const database = new QueueHttpDatabase({
+    tickets: [completed, skipped, called, waiting],
+  })
+  const { origin } = await createHttpFixture(t, database)
+  const token = await loginCashier(origin)
+
+  const response = await requestJson(origin, '/api/v1/cashier/reports/daily', {
+    token,
+  })
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.body, {
+    businessDate,
+    completedCount: 1,
+    skippedCount: 1,
+    calledCount: 3,
+  })
 })
 
 test('HTTP Call Next rejects an unavailable window without claiming a ticket', async (t) => {

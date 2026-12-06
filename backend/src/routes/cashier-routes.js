@@ -4,6 +4,7 @@ import { validateRequest } from '../middleware/validate-request.js'
 import {
   callNext,
   finishCurrentTicket,
+  getDailyCashierSummary,
   getCashierWindow,
   getWaitingQueue,
   repeatCurrentCall,
@@ -54,6 +55,10 @@ export function createCashierRoutes({ database, sessionSecret }) {
 
   router.get('/queue', async (_request, response) => {
     response.status(200).json({ tickets: await getWaitingQueue({ database }) })
+  })
+
+  router.get('/reports/daily', async (_request, response) => {
+    response.status(200).json(await getDailyCashierSummary({ database }))
   })
 
   router.patch(

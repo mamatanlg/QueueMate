@@ -16,6 +16,10 @@ import {
 } from '../services/admin-service.js'
 import { listAuditLogs } from '../services/audit-service.js'
 import {
+  expirePriorDayServingTicket,
+  listPriorDayServingTickets,
+} from '../services/admin-ticket-service.js'
+import {
   getDatabaseRoleDiagnostic,
   getSystemHealth,
 } from '../services/system-health-service.js'
@@ -26,6 +30,7 @@ import {
   updateCashierSchema,
   windowAvailabilitySchema,
   windowIdSchema,
+  priorDayTicketResolutionSchema,
 } from '../validation/schemas.js'
 
 export function createAdminRoutes({ database, sessionSecret }) {
@@ -100,6 +105,37 @@ export function createAdminRoutes({ database, sessionSecret }) {
   router.get('/windows', async (_request, response) => {
     response.status(200).json({ windows: await listWindows({ database }) })
   })
+
+  router.get(
+    '/prior-day-tickets',
+    authorizeSystemAdmin(),
+    async (_request, response) => {
+      response.status(200).json({
+        tickets: await listPriorDayServingTickets({ database }),
+      })
+    },
+  )
+
+  router.post(
+    '/prior-day-tickets/:ticketId/expire',
+    authorizeSystemAdmin(),
+    validateRequest({
+      params: priorDayTicketResolutionSchema.shape.params,
+      body: priorDayTicketResolutionSchema.shape.body,
+    }),
+    async (request, response) => {
+      const ticket = await expirePriorDayServingTicket({
+        database,
+        actor: request.auth,
+        ticketId: request.validated.params.ticketId,
+        reason: request.validated.body.reason,
+        publicEvent: (event, payload) => {
+          request.app.get('io')?.emit(event, payload)
+        },
+      })
+      response.status(200).json(ticket)
+    },
+  )
 
   router.patch(
     '/windows/:windowId/status',

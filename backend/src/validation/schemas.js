@@ -92,6 +92,15 @@ export const windowIdSchema = z.object({
   }).strict(),
 })
 
+export const priorDayTicketResolutionSchema = z.object({
+  params: z.object({
+    ticketId: z.uuid(),
+  }).strict(),
+  body: z.object({
+    reason: z.string().trim().min(1).max(500),
+  }).strict(),
+})
+
 export const createCashierSchema = z.object({
   body: z.object({
     username: cashierUsernameSchema,

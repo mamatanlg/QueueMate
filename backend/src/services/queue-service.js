@@ -122,7 +122,8 @@ export async function issueTicket({
       `INSERT INTO queue_tickets
          (business_date, queue_number, transaction_type_id, ticket_token_hash)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, business_date, queue_number, issued_at, status`,
+       RETURNING id, business_date::text AS business_date,
+                 queue_number, issued_at, status`,
       [businessDate, queueNumber, type.id, hashTicketAccessToken(accessToken)],
     )
     const ticket = ticketResult.rows[0]
@@ -188,7 +189,7 @@ export async function getPublicQueue({ database }) {
       SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date AS day
     )
     SELECT
-      (SELECT day FROM business_day) AS business_date,
+      (SELECT day FROM business_day)::text AS business_date,
       COALESCE((
         SELECT last_number FROM daily_queue_counters
         WHERE business_date = (SELECT day FROM business_day)
@@ -226,7 +227,8 @@ export async function getPublicQueue({ database }) {
 
 export async function getTicketStatus({ database, ticketId, accessToken }) {
   const result = await database.query(
-    `SELECT q.business_date, q.queue_number, q.status, q.issued_at,
+    `SELECT q.business_date::text AS business_date,
+            q.queue_number, q.status, q.issued_at,
             q.called_at, q.completed_at, q.skipped_at,
             t.name AS transaction_type,
             CASE WHEN q.window_id IS NOT NULL THEN w.window_number END AS window_number,
@@ -301,16 +303,18 @@ export async function getCashierWindow({ database, auth }) {
     `WITH business_day AS (
        SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date AS day
      )
-     SELECT (SELECT day FROM business_day) AS business_date,
+     SELECT (SELECT day FROM business_day)::text AS business_date,
             w.window_number, w.window_name, w.availability_status,
             COALESCE(call_state.call_attempts, 0) AS current_call_attempts,
             COALESCE(call_state.cooldown_seconds, 0) AS call_cooldown_seconds,
             q.queue_number AS current_queue_number,
-            q.business_date AS current_ticket_business_date,
+            q.business_date::text AS current_ticket_business_date,
             t.name AS current_transaction_type
      FROM cashier_windows w
      LEFT JOIN queue_tickets q
-       ON q.window_id = w.id AND q.status = 'serving'
+       ON q.window_id = w.id
+      AND q.status = 'serving'
+      AND q.business_date = (SELECT day FROM business_day)
      LEFT JOIN transaction_types t ON t.id = q.transaction_type_id
      LEFT JOIN LATERAL (
        SELECT COUNT(*)::integer AS call_attempts,
@@ -356,7 +360,8 @@ export async function getWaitingQueue({ database }) {
     WITH business_day AS (
       SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date AS day
     )
-    SELECT q.business_date, q.queue_number, t.name AS transaction_type,
+    SELECT q.business_date::text AS business_date,
+           q.queue_number, t.name AS transaction_type,
            q.issued_at
     FROM queue_tickets q
     JOIN transaction_types t ON t.id = q.transaction_type_id
@@ -371,6 +376,29 @@ export async function getWaitingQueue({ database }) {
     businessDate: ticket.business_date,
     issuedAt: ticket.issued_at,
   }))
+}
+
+export async function getDailyCashierSummary({ database }) {
+  const result = await database.query(`
+    WITH business_day AS (
+      SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date AS day
+    )
+    SELECT (SELECT day FROM business_day)::text AS business_date,
+           COUNT(*) FILTER (WHERE status = 'completed')::integer AS completed_count,
+           COUNT(*) FILTER (WHERE status = 'skipped')::integer AS skipped_count,
+           COUNT(*) FILTER (WHERE called_at IS NOT NULL)::integer AS called_count
+    FROM queue_tickets
+    WHERE business_date = (SELECT day FROM business_day)
+  `)
+  const summary = result.rows[0]
+  if (!summary) throw new Error('Unable to determine the daily cashier summary')
+
+  return {
+    businessDate: summary.business_date,
+    completedCount: summary.completed_count,
+    skippedCount: summary.skipped_count,
+    calledCount: summary.called_count,
+  }
 }
 
 export async function setWindowAvailability({
@@ -448,7 +476,8 @@ export async function callNext({
     if (!window) throw new HttpError(404, 'Assigned window not found')
 
     const previousCall = await client.query(
-      `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+      `SELECT q.id AS ticket_id, q.business_date::text AS business_date,
+              q.queue_number,
               t.name AS transaction_type, h.id AS call_id,
               (h.details->>'callAttempt')::integer AS call_attempt
        FROM queue_history h
@@ -478,7 +507,8 @@ export async function callNext({
 
     if (legacyRequest) {
       const recentLegacyCall = await client.query(
-        `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+        `SELECT q.id AS ticket_id, q.business_date::text AS business_date,
+                q.queue_number,
                 t.name AS transaction_type, h.id AS call_id,
                 (h.details->>'callAttempt')::integer AS call_attempt
          FROM queue_history h
@@ -488,6 +518,7 @@ export async function callNext({
            AND h.details->>'legacyCallOperation' = 'queue_next'
            AND h.created_at >= NOW() - INTERVAL '5 seconds'
            AND q.status = 'serving'
+           AND q.business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
          ORDER BY h.created_at DESC
          LIMIT 1`,
         [auth.staff_id, window.id],
@@ -515,7 +546,9 @@ export async function callNext({
 
     const currentResult = await client.query(
       `SELECT id FROM queue_tickets
-       WHERE window_id = $1 AND status = 'serving'
+       WHERE window_id = $1
+         AND status = 'serving'
+         AND business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
        FOR UPDATE`,
       [window.id],
     )
@@ -524,7 +557,8 @@ export async function callNext({
     }
 
     const nextResult = await client.query(
-      `SELECT q.id, q.business_date, q.queue_number, q.status,
+      `SELECT q.id, q.business_date::text AS business_date,
+              q.queue_number, q.status,
               t.name AS transaction_type
        FROM queue_tickets q
        JOIN transaction_types t ON t.id = q.transaction_type_id
@@ -663,7 +697,8 @@ export async function repeatCurrentCall({
     if (!window) throw new HttpError(404, 'Assigned window not found')
 
     const previousCall = await client.query(
-      `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+      `SELECT q.id AS ticket_id, q.business_date::text AS business_date,
+              q.queue_number,
               t.name AS transaction_type, h.id AS call_id,
               (h.details->>'callAttempt')::integer AS call_attempt
        FROM queue_history h
@@ -692,12 +727,15 @@ export async function repeatCurrentCall({
     }
 
     const currentResult = await client.query(
-      `SELECT q.id, q.business_date, q.queue_number,
-              (NOW() AT TIME ZONE 'Asia/Manila')::date AS current_business_date,
+      `SELECT q.id, q.business_date::text AS business_date,
+              q.queue_number,
+              (NOW() AT TIME ZONE 'Asia/Manila')::date::text AS current_business_date,
               t.name AS transaction_type
        FROM queue_tickets q
        JOIN transaction_types t ON t.id = q.transaction_type_id
-       WHERE q.window_id = $1 AND q.status = 'serving'
+       WHERE q.window_id = $1
+         AND q.status = 'serving'
+         AND q.business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
        FOR UPDATE OF q`,
       [window.id],
     )
@@ -709,7 +747,8 @@ export async function repeatCurrentCall({
 
     if (legacyRequest) {
       const recentLegacyCall = await client.query(
-        `SELECT q.id AS ticket_id, q.business_date, q.queue_number,
+        `SELECT q.id AS ticket_id, q.business_date::text AS business_date,
+                q.queue_number,
                 t.name AS transaction_type, h.id AS call_id,
                 (h.details->>'callAttempt')::integer AS call_attempt
          FROM queue_history h
@@ -720,6 +759,7 @@ export async function repeatCurrentCall({
            AND h.details->>'legacyCallOperation' = 'repeat_current'
            AND h.created_at >= NOW() - INTERVAL '5 seconds'
            AND q.status = 'serving'
+           AND q.business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
          ORDER BY h.created_at DESC
          LIMIT 1`,
         [auth.staff_id, window.id, ticket.id],
@@ -867,10 +907,12 @@ export async function finishCurrentTicket({
     if (!window) throw new HttpError(404, 'Assigned window not found')
 
     const currentResult = await client.query(
-      `SELECT id, business_date, queue_number,
-              (NOW() AT TIME ZONE 'Asia/Manila')::date AS current_business_date
+      `SELECT id, business_date::text AS business_date, queue_number,
+              (NOW() AT TIME ZONE 'Asia/Manila')::date::text AS current_business_date
        FROM queue_tickets
-       WHERE window_id = $1 AND status = 'serving'
+       WHERE window_id = $1
+         AND status = 'serving'
+         AND business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
        FOR UPDATE`,
       [window.id],
     )

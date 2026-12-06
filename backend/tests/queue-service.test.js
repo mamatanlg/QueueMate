@@ -5,6 +5,7 @@ import {
   callNext,
   finishCurrentTicket,
   getCashierWindow,
+  getDailyCashierSummary,
   getPublicQueue,
   getTicketStatus,
   getWaitingQueue,
@@ -83,10 +84,16 @@ class ConcurrentQueueDatabase {
           const window = this.windows.get(values[0])
           return { rows: [{ ...window, availability_status: 'available' }] }
         }
-        if (sql.includes("WHERE window_id = $1 AND status = 'serving'")) {
+        if (sql.includes('FROM queue_tickets')
+          && sql.includes("status = 'serving'")
+          && sql.includes('FOR UPDATE')) {
           return {
             rows: this.tickets
-              .filter((ticket) => ticket.window_id === values[0] && ticket.status === 'serving')
+              .filter((ticket) => (
+                ticket.window_id === values[0]
+                && ticket.status === 'serving'
+                && ticket.business_date === '2026-11-13'
+              ))
               .map((ticket) => ({ id: ticket.id })),
           }
         }
@@ -377,7 +384,7 @@ test('cashier waiting queue is scoped to the Manila business date', async () => 
   assert.match(query, /ORDER BY q\.queue_number/)
 })
 
-test('cashier window response includes the business dates used to identify stale current tickets', async () => {
+test('cashier window ignores a prior-day serving ticket and returns Manila date strings', async () => {
   const auth = {
     username: 'cashier1',
     display_name: 'Cashier One',
@@ -386,15 +393,17 @@ test('cashier window response includes the business dates used to identify stale
   const database = {
     async query(sql) {
       assert.match(sql, /Asia\/Manila/)
+      assert.match(sql, /q\.business_date = \(SELECT day FROM business_day\)/)
+      assert.match(sql, /\(SELECT day FROM business_day\)::text AS business_date/)
       return {
         rows: [{
           business_date: '2026-11-13',
           window_number: 1,
           window_name: 'Window 1',
           availability_status: 'available',
-          current_queue_number: 3,
-          current_ticket_business_date: '2026-11-12',
-          current_transaction_type: 'Payment',
+          current_queue_number: null,
+          current_ticket_business_date: null,
+          current_transaction_type: null,
         }],
       }
     },
@@ -403,7 +412,35 @@ test('cashier window response includes the business dates used to identify stale
   const response = await getCashierWindow({ database, auth })
 
   assert.equal(response.window.businessDate, '2026-11-13')
-  assert.equal(response.window.currentTicketBusinessDate, '2026-11-12')
+  assert.equal(response.window.currentTicketBusinessDate, null)
+})
+
+test('cashier daily summary separates completed, skipped, and called tickets by Manila date', async () => {
+  let query
+  const database = {
+    async query(sql) {
+      query = sql
+      return {
+        rows: [{
+          business_date: '2026-11-13',
+          completed_count: 2,
+          skipped_count: 1,
+          called_count: 4,
+        }],
+      }
+    },
+  }
+
+  assert.deepEqual(await getDailyCashierSummary({ database }), {
+    businessDate: '2026-11-13',
+    completedCount: 2,
+    skippedCount: 1,
+    calledCount: 4,
+  })
+  assert.match(query, /NOW\(\) AT TIME ZONE 'Asia\/Manila'/)
+  assert.match(query, /status = 'completed'/)
+  assert.match(query, /status = 'skipped'/)
+  assert.match(query, /called_at IS NOT NULL/)
 })
 
 test('call next alerts tickets within the configured waiting-position threshold', async () => {
@@ -492,7 +529,8 @@ test('call next selects only tickets from the current Manila business date', asy
     id: 'yesterday-ticket',
     business_date: '2026-11-12',
     queue_number: 99,
-    status: 'waiting',
+    status: 'serving',
+    window_id: 'window-2',
   })
 
   const result = await callNext({
@@ -504,7 +542,11 @@ test('call next selects only tickets from the current Manila business date', asy
   assert.equal(result.ticketNumber, '001')
   assert.equal(
     database.tickets.find(({ id }) => id === 'yesterday-ticket').status,
-    'waiting',
+    'serving',
+  )
+  assert.equal(
+    database.tickets.find(({ id }) => id === 'yesterday-ticket').window_id,
+    'window-2',
   )
 })
 
@@ -554,24 +596,22 @@ test('a cashier cannot call another ticket while their window has a serving tick
   database.assertDone()
 })
 
-test('a prior-business-date serving ticket cannot be completed or skipped automatically', async () => {
+test('a prior-business-date serving ticket is not selected for cashier completion', async () => {
   const auth = cashierAuth()
   const database = new ScriptedDatabase([
     cashierLockResponse(auth),
     { rows: [{ id: auth.assigned_window_id, window_number: 4 }] },
-    { rows: [{
-      id: randomUUID(),
-      business_date: '2026-11-12',
-      current_business_date: '2026-11-13',
-      queue_number: 5,
-    }] },
+    {
+      match: /business_date = \(NOW\(\) AT TIME ZONE 'Asia\/Manila'\)::date/,
+      rows: [],
+    },
   ])
 
   await assert.rejects(
     finishCurrentTicket({ database, auth, action: 'completed' }),
-    (error) => error.status === 409
-      && error.message === 'Previous-business-date tickets require administrative resolution',
+    (error) => error.status === 409 && error.message === 'There is no current ticket',
   )
+  assert.doesNotMatch(database.calls.at(-2).sql, /SET status = \$2/)
   assert.equal(
     database.calls.some(({ sql }) => /SET status = \$2/.test(sql)),
     false,

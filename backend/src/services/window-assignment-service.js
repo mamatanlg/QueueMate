@@ -19,7 +19,9 @@ export async function assertNoServingTicket(client, windowId) {
   const result = await client.query(
     `SELECT id
      FROM queue_tickets
-     WHERE window_id = $1 AND status = 'serving'
+     WHERE window_id = $1
+       AND status = 'serving'
+       AND business_date = (NOW() AT TIME ZONE 'Asia/Manila')::date
      LIMIT 1
      FOR UPDATE`,
     [windowId],

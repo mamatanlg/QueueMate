@@ -3,6 +3,10 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { io } from 'socket.io-client'
 import { useAuth } from '../../hooks/useAuth'
 import { getBackendOrigin } from '../../services/api'
+import {
+  formatManilaBusinessDate,
+  formatManilaTime,
+} from '../../utils/manila-date'
 import './Cashier.css'
 
 const navigationItems = [
@@ -43,24 +47,10 @@ function Icon({ name, size = 18 }) {
   )
 }
 
-function formatClock(date) {
-  return date.toLocaleTimeString('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-    timeZone: 'Asia/Manila',
-  })
-}
-
-function formatBusinessDate(value) {
-  if (!value) return 'Loading business date…'
-  return new Date(`${value}T00:00:00+08:00`).toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'Asia/Manila',
-  })
+function apiAvailabilityAfterError(error) {
+  if (error.status === 0) return 'disconnected'
+  if (error.status >= 500) return 'degraded'
+  return Number.isInteger(error.status) ? 'connected' : 'degraded'
 }
 
 function LoginScreen({ onLogin, sessionNotice }) {
@@ -189,9 +179,13 @@ function CashierDashboard() {
   const [availableWindows, setAvailableWindows] = useState([])
   const [selectedWindowId, setSelectedWindowId] = useState('')
   const [activity, setActivity] = useState([])
+  const [dailySummary, setDailySummary] = useState(null)
+  const [reportingError, setReportingError] = useState('')
   const [view, setView] = useState('counter')
   const [loading, setLoading] = useState(true)
   const [dataLoaded, setDataLoaded] = useState(false)
+  const [apiAvailability, setApiAvailability] = useState('connecting')
+  const [socketAvailability, setSocketAvailability] = useState('connecting')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -201,6 +195,7 @@ function CashierDashboard() {
 
   const refresh = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true)
+    if (showLoading) setApiAvailability('connecting')
     setError('')
     try {
       const currentAccount = await request('/cashier/me')
@@ -212,23 +207,33 @@ function CashierDashboard() {
         const available = await request('/cashier/windows/available')
         setAvailableWindows(available.windows)
         setWaiting([])
-        setDataLoaded(true)
-        setNow(new Date())
-        return
+      } else {
+        const queue = await request('/cashier/queue')
+        setAvailableWindows([])
+        setWaiting(queue.tickets.map((ticket) => ({
+          id: `${ticket.businessDate}-${ticket.ticketNumber}`,
+          number: ticket.ticketNumber,
+          type: ticket.transactionType,
+          businessDate: ticket.businessDate,
+          issuedAt: formatManilaTime(ticket.issuedAt),
+        })))
       }
 
-      const queue = await request('/cashier/queue')
-      setAvailableWindows([])
-      setWaiting(queue.tickets.map((ticket) => ({
-        id: `${ticket.businessDate}-${ticket.ticketNumber}`,
-        number: ticket.ticketNumber,
-        type: ticket.transactionType,
-        businessDate: ticket.businessDate,
-        issuedAt: formatClock(new Date(ticket.issuedAt)),
-      })))
+      try {
+        setDailySummary(await request('/cashier/reports/daily'))
+        setReportingError('')
+        setApiAvailability('connected')
+      } catch (summaryError) {
+        if (summaryError.status === 401) throw summaryError
+        setDailySummary(null)
+        setReportingError(summaryError.message)
+        setApiAvailability(apiAvailabilityAfterError(summaryError))
+      }
+
       setDataLoaded(true)
       setNow(new Date())
     } catch (loadError) {
+      setApiAvailability(apiAvailabilityAfterError(loadError))
       if (loadError.status !== 401) setError(loadError.message)
     } finally {
       if (showLoading) setLoading(false)
@@ -241,13 +246,21 @@ function CashierDashboard() {
     const clock = window.setInterval(() => setNow(new Date()), 30000)
     const socket = io(getBackendOrigin())
     const refreshLiveQueue = () => void refresh(false)
+    const handleSocketConnect = () => {
+      setSocketAvailability('connected')
+      refreshLiveQueue()
+    }
+    const handleSocketDisconnect = () => setSocketAvailability('disconnected')
 
-    socket.on('connect', refreshLiveQueue)
+    socket.on('connect', handleSocketConnect)
+    socket.on('disconnect', handleSocketDisconnect)
+    socket.on('connect_error', handleSocketDisconnect)
     for (const event of [
       'ticket:issued',
       'ticket:called',
       'ticket:completed',
       'ticket:skipped',
+      'ticket:expired',
       'window:updated',
     ]) {
       socket.on(event, refreshLiveQueue)
@@ -256,6 +269,7 @@ function CashierDashboard() {
     return () => {
       window.clearInterval(poller)
       window.clearInterval(clock)
+      socket.removeAllListeners()
       socket.disconnect()
     }
   }, [refresh])
@@ -287,10 +301,21 @@ function CashierDashboard() {
   )
   const previousDateTicket = Boolean(currentTicket && !currentTicketIsToday)
   const dateLabel = useMemo(
-    () => formatBusinessDate(windowInfo?.businessDate),
+    () => formatManilaBusinessDate(windowInfo?.businessDate),
     [windowInfo?.businessDate],
   )
   const pageTitle = navigationItems.find((item) => item.id === view)?.label ?? 'Active Counter'
+  const apiStatusLabel = {
+    connecting: 'Connecting',
+    connected: 'Connected',
+    degraded: 'Degraded',
+    disconnected: 'Unavailable',
+  }[apiAvailability]
+  const socketStatusLabel = {
+    connecting: 'Connecting',
+    connected: 'Connected',
+    disconnected: 'Disconnected',
+  }[socketAvailability]
 
   function recordActivity(action, ticket) {
     const item = {
@@ -298,7 +323,7 @@ function CashierDashboard() {
       action,
       number: ticket.number,
       type: ticket.type,
-      time: formatClock(new Date()),
+      time: formatManilaTime(new Date()),
     }
     setActivity((items) => [item, ...items])
     setNotice(`Ticket ${ticket.number} ${action.toLowerCase()}.`)
@@ -320,6 +345,7 @@ function CashierDashboard() {
       })
       await refresh(false)
     } catch (actionError) {
+      setApiAvailability(apiAvailabilityAfterError(actionError))
       if (actionError.status === 429) setCallCooldownUntil(Date.now() + 5000)
       if (actionError.status !== 401) setError(actionError.message)
     } finally {
@@ -338,6 +364,7 @@ function CashierDashboard() {
       setNotice(`Window marked ${result.status}.`)
       await refresh(false)
     } catch (actionError) {
+      setApiAvailability(apiAvailabilityAfterError(actionError))
       if (actionError.status !== 401) setError(actionError.message)
     } finally {
       setPending(false)
@@ -357,6 +384,7 @@ function CashierDashboard() {
       setNotice('Window selected.')
       await refresh(false)
     } catch (assignmentError) {
+      setApiAvailability(apiAvailabilityAfterError(assignmentError))
       if (assignmentError.status !== 401) setError(assignmentError.message)
       await refresh(false)
     } finally {
@@ -378,6 +406,7 @@ function CashierDashboard() {
       setNotice('Window released. Select another available window to continue.')
       await refresh(false)
     } catch (assignmentError) {
+      setApiAvailability(apiAvailabilityAfterError(assignmentError))
       if (assignmentError.status !== 401) setError(assignmentError.message)
     } finally {
       setPending(false)
@@ -493,7 +522,12 @@ function CashierDashboard() {
         <header className="cashier-topbar">
           <div className="cashier-topbar__crumb"><span>Cashier workspace</span><Icon name="chevron" size={14} /><strong>{pageTitle}</strong></div>
           <div className="cashier-topbar__right">
-            <span className="cashier-preview-label cashier-live-label"><span /> Live backend</span>
+            <span className={`cashier-preview-label cashier-connection-label is-${apiAvailability}`}>
+              <span /> API: {apiStatusLabel}
+            </span>
+            <span className={`cashier-preview-label cashier-connection-label is-${socketAvailability}`}>
+              <span /> Live updates: {socketStatusLabel}
+            </span>
             <button
               type="button"
               className="cashier-icon-button cashier-notification-button"
@@ -503,7 +537,7 @@ function CashierDashboard() {
             >
               <Icon name="arrow" size={18} />
             </button>
-            <div className="cashier-topbar__date"><strong>{formatClock(now)}</strong><span>{dateLabel}</span></div>
+            <div className="cashier-topbar__date"><strong>{formatManilaTime(now)}</strong><span>{dateLabel}</span></div>
           </div>
         </header>
 
@@ -522,6 +556,11 @@ function CashierDashboard() {
           {!loading && !dataLoaded && (
             <div className="cashier-api-loading" role="status">
               Live cashier data is unavailable. Use Refresh to try again.
+            </div>
+          )}
+          {reportingError && (
+            <div className="cashier-api-error" role="alert">
+              Daily reporting data is unavailable: {reportingError}
             </div>
           )}
 
@@ -578,9 +617,9 @@ function CashierDashboard() {
 
               <section className="cashier-stats-grid" aria-label="Available queue statistics">
                 <StatCard label="Waiting today" value={waiting.length} note="live backend queue" tone="queue" />
-                <StatCard label="Completed today" value="—" note="reporting API unavailable" tone="complete" />
-                <StatCard label="Skipped today" value="—" note="reporting API unavailable" tone="skip" />
-                <StatCard label="Tickets served" value="—" note="reporting API unavailable" tone="served" />
+                <StatCard label="Completed today" value={dailySummary?.completedCount ?? '—'} note={dateLabel} tone="complete" />
+                <StatCard label="Skipped today" value={dailySummary?.skippedCount ?? '—'} note={dateLabel} tone="skip" />
+                <StatCard label="Tickets called today" value={dailySummary?.calledCount ?? '—'} note={dateLabel} tone="served" />
               </section>
 
               <div className="cashier-work-grid">
@@ -724,7 +763,10 @@ function CashierDashboard() {
             </section>
           )}
 
-          <footer className="cashier-footer"><span>QueueMate <b>·</b> Cashier workspace</span><span>Connected to backend</span></footer>
+          <footer className="cashier-footer">
+            <span>QueueMate <b>·</b> Cashier workspace</span>
+            <span>API: {apiStatusLabel} <b>·</b> Live updates: {socketStatusLabel}</span>
+          </footer>
         </div>
       </main>
       {notice && <div className="cashier-toast" role="status"><span><Icon name="check" size={16} /></span>{notice}</div>}

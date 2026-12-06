@@ -86,7 +86,11 @@ class AssignmentDatabase {
         if (sql.includes('FROM queue_tickets') && sql.includes("status = 'serving'")) {
           return {
             rows: this.tickets
-              .filter((ticket) => ticket.window_id === values[0] && ticket.status === 'serving')
+              .filter((ticket) => (
+                ticket.window_id === values[0]
+                && ticket.status === 'serving'
+                && ticket.business_date === '2026-11-13'
+              ))
               .map(({ id }) => ({ id })),
           }
         }
@@ -174,7 +178,7 @@ test('cashier selection rejects unavailable and occupied windows', async () => {
   }
 })
 
-test('cashier can switch and release windows only when no ticket is being served', async () => {
+test('cashier can switch and release windows only when no ticket is being served today', async () => {
   const staffId = randomUUID()
   const database = new AssignmentDatabase({
     staff: [cashier(staffId, 'window-1')],
@@ -198,6 +202,7 @@ test('cashier can switch and release windows only when no ticket is being served
     id: 'serving-ticket',
     window_id: 'window-1',
     status: 'serving',
+    business_date: '2026-11-13',
   })
   await assert.rejects(
     setCashierWindowAssignment({ database, staffId, windowId: null }),
@@ -205,5 +210,23 @@ test('cashier can switch and release windows only when no ticket is being served
       && error.message.includes('ticket is being served'),
   )
   assert.equal(database.staff[0].assigned_window_id, 'window-1')
+  assert.equal(database.tickets[0].status, 'serving')
+})
+
+test('a prior-day serving ticket does not block changing cashier window assignment', async () => {
+  const staffId = randomUUID()
+  const database = new AssignmentDatabase({
+    staff: [cashier(staffId, 'window-1')],
+    windows: [makeWindow(1), makeWindow(2)],
+    tickets: [{
+      id: 'yesterday-ticket',
+      window_id: 'window-1',
+      status: 'serving',
+      business_date: '2026-11-12',
+    }],
+  })
+
+  await setCashierWindowAssignment({ database, staffId, windowId: null })
+  assert.equal(database.staff[0].assigned_window_id, null)
   assert.equal(database.tickets[0].status, 'serving')
 })

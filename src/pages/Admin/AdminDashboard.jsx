@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Fragment } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
+import {
+  formatManilaBusinessDate,
+  formatManilaTimestamp,
+} from '../../utils/manila-date'
 import './AdminDashboard.css'
 
 const baseNavigationItems = [
@@ -381,17 +385,74 @@ function ReportsPage() {
     <section className="admin-report-unavailable">
       <span className="admin-report-unavailable__mark" aria-hidden="true">—</span>
       <span className="admin-eyebrow">QUEUE REPORTS</span>
-      <h2>Reporting data is not available yet</h2>
+      <h2>Historical reports are not available yet</h2>
       <p>
-        The backend does not currently provide ticket-history summary endpoints.
-        Daily, weekly, and monthly totals, unresolved-ticket counts, and per-window
-        comparisons are intentionally omitted rather than estimated from incomplete data.
+        The Active Counter now shows the current Manila business-day summary.
+        Date-range reports and per-window comparisons are not available yet.
       </p>
       <div className="admin-report-unavailable__list">
-        <strong>Backend work needed</strong>
-        <span>Authenticated report endpoints for issued, completed, skipped, and unresolved tickets.</span>
-        <span>Date-range aggregation and per-window totals based on queue history.</span>
+        <strong>Available today</strong>
+        <span>Completed, skipped, and called ticket counts on the cashier workspace.</span>
+        <span>Prior-day in-service tickets can be reviewed and resolved by a System Admin.</span>
       </div>
+    </section>
+  )
+}
+
+function PriorDayTicketsPage({ tickets, onExpire, saving }) {
+  return (
+    <section className="admin-panel">
+      <div className="admin-section-heading">
+        <div>
+          <span className="admin-eyebrow">EXPLICIT ADMIN RESOLUTION</span>
+          <h2>Prior-day in-service tickets</h2>
+        </div>
+      </div>
+      <p className="admin-data-note">
+        These tickets remain in their original business date and do not block
+        today’s service. Resolve one only after confirming its history with staff.
+      </p>
+      {tickets.length === 0 ? (
+        <div className="admin-empty">No prior-day in-service tickets need review.</div>
+      ) : (
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>Business date</th>
+                <th>Ticket</th>
+                <th>Window</th>
+                <th>Transaction</th>
+                <th>Call count</th>
+                <th>Last called</th>
+                <th>Resolution</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tickets.map((ticket) => (
+                <tr key={ticket.ticketId}>
+                  <td>{formatManilaBusinessDate(ticket.businessDate)}</td>
+                  <td>{ticket.ticketNumber}</td>
+                  <td>{ticket.windowName ?? 'Unassigned window'}</td>
+                  <td>{ticket.transactionType}</td>
+                  <td>{ticket.callCount}</td>
+                  <td>{formatManilaTimestamp(ticket.calledAt)}</td>
+                  <td>
+                    <button
+                      className="admin-button admin-button--secondary"
+                      disabled={saving}
+                      onClick={() => onExpire(ticket)}
+                      type="button"
+                    >
+                      Mark expired
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   )
 }
@@ -404,6 +465,7 @@ export default function AdminDashboard() {
     ...baseNavigationItems,
     ...(isSystemAdmin
       ? [
+          { id: 'prior-day-tickets', label: 'Prior-day Tickets' },
           { id: 'health', label: 'System Health' },
           { id: 'audit', label: 'Audit Logs' },
         ]
@@ -414,6 +476,7 @@ export default function AdminDashboard() {
   const [windows, setWindows] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
   const [queueMonitor, setQueueMonitor] = useState(null)
+  const [priorDayTickets, setPriorDayTickets] = useState([])
   const [systemHealth, setSystemHealth] = useState(null)
   const [healthResponseTime, setHealthResponseTime] = useState(null)
   const [healthError, setHealthError] = useState('')
@@ -454,7 +517,14 @@ export default function AdminDashboard() {
             return response
           })()
         : Promise.resolve(null)
-      const [staffResponse, windowResponse, auditResponse, queueResponse, healthResponse] = await Promise.all([
+      const [
+        staffResponse,
+        windowResponse,
+        auditResponse,
+        queueResponse,
+        healthResponse,
+        priorDayResponse,
+      ] = await Promise.all([
         request('/admin/staff'),
         request('/admin/windows'),
         isSystemAdmin
@@ -464,12 +534,16 @@ export default function AdminDashboard() {
           ? request('/public/queue')
           : Promise.resolve(null),
         healthRequest,
+        isSystemAdmin
+          ? request('/admin/prior-day-tickets')
+          : Promise.resolve({ tickets: [] }),
       ])
       setStaffAccounts(staffResponse.staff)
       setWindows(windowResponse.windows)
       setAuditLogs(auditResponse.auditLogs)
       setQueueMonitor(queueResponse)
       setSystemHealth(healthResponse)
+      setPriorDayTickets(priorDayResponse.tickets)
       if (isSystemAdmin) {
         setHealthError('')
       }
@@ -639,6 +713,38 @@ export default function AdminDashboard() {
     }
   }
 
+  async function expirePriorDayTicket(ticket) {
+    const reason = window.prompt(
+      `Enter the reason for expiring ticket ${ticket.ticketNumber} (${ticket.businessDate}).`,
+    )
+    if (reason === null) return
+    if (!reason.trim()) {
+      setError('A resolution reason is required.')
+      return
+    }
+    if (!window.confirm(
+      `Mark ticket ${ticket.ticketNumber} from ${ticket.businessDate} as expired? This action will be recorded in queue history and the audit log.`,
+    )) {
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await request(`/admin/prior-day-tickets/${ticket.ticketId}/expire`, {
+        method: 'POST',
+        body: { reason: reason.trim() },
+      })
+      setNotice(`Ticket ${ticket.ticketNumber} was marked expired.`)
+      await refresh()
+    } catch (actionError) {
+      if (actionError.status !== 401) setError(actionError.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function logout() {
     let message = ''
     try {
@@ -715,6 +821,8 @@ export default function AdminDashboard() {
                           ? 'Manage availability and active cashier assignments for Windows 1–4.'
                           : view === 'health'
                             ? 'Live service health from backend checks and recorded system state.'
+                          : view === 'prior-day-tickets'
+                            ? 'Review and explicitly resolve prior-day tickets that remain in service.'
                           : 'Manage QueueMate access and counter assignments.'}
                   </p>
                 </div>
@@ -786,7 +894,7 @@ export default function AdminDashboard() {
                         </div>
                       </section>
                       <p className="admin-data-note">
-                        Queue totals and ticket-performance statistics are not included; a reporting API is not yet available.
+                        Current-day ticket counts are available in the cashier workspace. Historical date-range reports are not included.
                       </p>
                     </>
                   )}
@@ -917,6 +1025,14 @@ export default function AdminDashboard() {
                   )}
 
                   {view === 'reports' && <ReportsPage />}
+
+                  {view === 'prior-day-tickets' && isSystemAdmin && (
+                    <PriorDayTicketsPage
+                      onExpire={expirePriorDayTicket}
+                      saving={saving}
+                      tickets={priorDayTickets}
+                    />
+                  )}
 
                   {view === 'health' && isSystemAdmin && (
                     <SystemHealthPage

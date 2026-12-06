@@ -156,6 +156,9 @@ class AdminHttpDatabase {
     if (sql.includes('FROM system_health_errors')) return { rows: [] }
     if (sql.includes('INSERT INTO audit_logs')) return { rows: [] }
     if (sql.includes('FROM audit_logs')) return { rows: [] }
+    if (sql.includes("q.status = 'serving'") && sql.includes('FROM queue_tickets q')) {
+      return { rows: [] }
+    }
 
     if (sql.includes('FROM staff s') && sql.includes('WHERE s.username = $1')) {
       const staff = this.staff.find((account) => (
@@ -523,6 +526,7 @@ test('System Admin can use admin endpoints and audit logs while Admin cannot rea
   const adminAudit = await requestJson(server.origin, '/api/v1/admin/audit-logs', {
     token: adminToken(database),
   })
+
   assert.equal(adminAudit.status, 403)
 
   const systemAdmin = sessionToken(database, 'sysadmin1')
@@ -563,6 +567,49 @@ test('System Admin can use admin endpoints and audit logs while Admin cannot rea
     { method: 'POST', token: systemAdmin },
   )
   assert.equal(removedRevokeEndpoint.status, 404)
+})
+
+test('prior-day ticket review and resolution require a System Admin and a reason', async (t) => {
+  const database = new AdminHttpDatabase()
+  database.staff.push(makeStaff({
+    username: 'sysadmin1',
+    displayName: 'System Admin One',
+    role: 'system_admin',
+  }))
+  const server = await startTestServer(database)
+  t.after(() => server.close())
+  const path = '/api/v1/admin/prior-day-tickets'
+
+  const unauthenticated = await requestJson(server.origin, path)
+  assert.equal(unauthenticated.status, 401)
+
+  const adminList = await requestJson(server.origin, path, {
+    token: adminToken(database),
+  })
+  assert.equal(adminList.status, 403)
+
+  const systemAdminToken = sessionToken(database, 'sysadmin1')
+  const list = await requestJson(server.origin, path, { token: systemAdminToken })
+  assert.equal(list.status, 200)
+  assert.deepEqual(list.body, { tickets: [] })
+
+  const missingReason = await requestJson(
+    server.origin,
+    `${path}/${randomUUID()}/expire`,
+    { method: 'POST', token: systemAdminToken, body: {} },
+  )
+  assert.equal(missingReason.status, 400)
+
+  const forbiddenResolution = await requestJson(
+    server.origin,
+    `${path}/${randomUUID()}/expire`,
+    {
+      method: 'POST',
+      token: adminToken(database),
+      body: { reason: 'Reviewed with the cashier.' },
+    },
+  )
+  assert.equal(forbiddenResolution.status, 403)
 })
 
 test('database role diagnostic is read-only and restricted to System Admin', async (t) => {
