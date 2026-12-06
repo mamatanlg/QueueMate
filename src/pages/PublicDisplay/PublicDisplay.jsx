@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { io } from 'socket.io-client'
 import { apiRequest, getBackendOrigin } from '../../services/api'
+import {
+  ADVERTISEMENT_VIDEO_SOURCES,
+  ADVERTISEMENT_VOLUME,
+  createAdvertisementAudioCoordinator,
+  getNextAdvertisementIndex,
+} from './advertisement-player'
 import { sendDisplayHeartbeat } from './display-heartbeat-client'
 import { displayAdvertisement } from './displayMockData'
 import './PublicDisplay.css'
@@ -47,6 +53,7 @@ function WindowCard({ window }) {
 function PublicDisplay() {
   const [now, setNow] = useState(() => new Date())
   const [advertisementIndex, setAdvertisementIndex] = useState(0)
+  const [advertisementPlaybackBlocked, setAdvertisementPlaybackBlocked] = useState(false)
   const [queue, setQueue] = useState(null)
   const [queueLoading, setQueueLoading] = useState(true)
   const [queueError, setQueueError] = useState('')
@@ -55,18 +62,85 @@ function PublicDisplay() {
   const [socketConnected, setSocketConnected] = useState(false)
   const [heartbeatError, setHeartbeatError] = useState('')
   const [voiceEnabled, setVoiceEnabled] = useState(false)
+  const advertisementVideoRef = useRef(null)
+  const advertisementAudioUnlockedRef = useRef(false)
+  const advertisementAudioCoordinatorRef = useRef(null)
+  if (!advertisementAudioCoordinatorRef.current) {
+    advertisementAudioCoordinatorRef.current = createAdvertisementAudioCoordinator(
+      () => advertisementVideoRef.current,
+    )
+  }
+  const attachAdvertisementVideo = useCallback((video) => {
+    advertisementVideoRef.current = video
+    advertisementAudioCoordinatorRef.current.attachVideo(video)
+  }, [])
   const refreshQueueRef = useRef(null)
   const socketConnectedRef = useRef(false)
   const sendDisplayHeartbeatRef = useRef(null)
   const voiceEnabledRef = useRef(false)
   const announcedCallIds = useRef(new Set())
-  const advertisement = displayAdvertisement[advertisementIndex]
   const hasServingTicket = queue?.windows.some((queueWindow) => (
     Boolean(queueWindow.currentTicketNumber)
   ))
   const statusLabel = queueError
     ? queue ? 'STALE DATA' : 'DATA ERROR'
     : socketConnected && queue ? 'LIVE' : 'CONNECTING'
+
+  function advanceAdvertisement(index) {
+    setAdvertisementIndex((currentIndex) => (
+      currentIndex === index
+        ? getNextAdvertisementIndex(currentIndex)
+        : currentIndex
+    ))
+  }
+
+  const attemptAdvertisementPlayback = useCallback((enableSound = false) => {
+    const video = advertisementVideoRef.current
+    if (!video) return
+
+    video.volume = ADVERTISEMENT_VOLUME
+    if (enableSound) advertisementAudioUnlockedRef.current = true
+    if (
+      advertisementAudioUnlockedRef.current
+      && !advertisementAudioCoordinatorRef.current.isAnnouncementActive()
+    ) {
+      video.muted = false
+    }
+
+    const playback = video.play()
+    if (playback) {
+      void playback.then(
+        () => {
+          if (!video.muted) setAdvertisementPlaybackBlocked(false)
+        },
+        (error) => {
+          if (error.name === 'NotAllowedError') {
+            setAdvertisementPlaybackBlocked(true)
+            if (!video.muted) {
+              video.muted = true
+              const mutedPlayback = video.play()
+              if (mutedPlayback) {
+                void mutedPlayback.catch((mutedPlaybackError) => {
+                  if (mutedPlaybackError.name !== 'AbortError') {
+                    console.error(
+                      'Unable to autoplay the public display advertisement',
+                      mutedPlaybackError,
+                    )
+                  }
+                })
+              }
+            }
+          } else if (error.name !== 'AbortError') {
+            console.error('Unable to play the public display advertisement', error)
+          }
+        },
+      )
+    }
+  }, [])
+
+  useEffect(() => {
+    attemptAdvertisementPlayback()
+  }, [advertisementIndex, attemptAdvertisementPlayback])
 
   useEffect(() => {
     let active = true
@@ -145,6 +219,16 @@ function PublicDisplay() {
         `Now serving, number ${spokenNumber}, window ${event.windowNumber}.`,
       )
       utterance.lang = 'en-PH'
+      const audioCoordinator = advertisementAudioCoordinatorRef.current
+      audioCoordinator.beginAnnouncement()
+      let announcementFinished = false
+      const finishAnnouncement = () => {
+        if (announcementFinished) return
+        announcementFinished = true
+        audioCoordinator.finishAnnouncement()
+      }
+      utterance.onend = finishAnnouncement
+      utterance.onerror = finishAnnouncement
       window.speechSynthesis.speak(utterance)
     }
 
@@ -160,6 +244,7 @@ function PublicDisplay() {
       socketConnectedRef.current = false
       refreshQueueRef.current = null
       window.speechSynthesis?.cancel()
+      advertisementAudioCoordinatorRef.current.cancelAnnouncements()
       socket.disconnect()
     }
   }, [])
@@ -168,7 +253,10 @@ function PublicDisplay() {
     const enabled = !voiceEnabled
     voiceEnabledRef.current = enabled
     setVoiceEnabled(enabled)
-    if (!enabled) window.speechSynthesis?.cancel()
+    if (!enabled) {
+      window.speechSynthesis?.cancel()
+      advertisementAudioCoordinatorRef.current.cancelAnnouncements()
+    }
   }
 
   useEffect(() => {
@@ -213,15 +301,6 @@ function PublicDisplay() {
     return () => window.clearInterval(timer)
   }, [])
 
-  useEffect(() => {
-    if (displayAdvertisement.length < 2) return undefined
-
-    const timer = window.setInterval(() => {
-      setAdvertisementIndex((index) => (index + 1) % displayAdvertisement.length)
-    }, 12000)
-    return () => window.clearInterval(timer)
-  }, [])
-
   return (
     <>
       <main className="tv-display">
@@ -256,46 +335,55 @@ function PublicDisplay() {
         </header>
 
         <div className="tv-display__layout">
-          <section className="tv-advertisement" aria-label="Campus advertisement preview">
-            <div className="tv-advertisement__image">
-              <img src={advertisement.image} alt="" />
-            </div>
-            <div className="tv-advertisement__shade" />
-            <div className="tv-advertisement__copy">
-              <span className="tv-display__eyebrow">{advertisement.eyebrow}</span>
-              <h1>{advertisement.title}</h1>
-              <p>{advertisement.description}</p>
-              <span className="tv-advertisement__placeholder">{advertisement.note}</span>
-            </div>
-            <div className="tv-advertisement__latest">
-              <span>LATEST QUEUE NUMBER</span>
-              <strong>{queue?.latestIssuedQueueNumber ?? '—'}</strong>
-            </div>
-            <aside className="tv-qr-card" aria-label="QueueMate daily queue-entry code">
-              <div className="tv-qr-card__code">
-                {dailyEntryCode
-                  ? <QRCodeSVG value={dailyEntryCode} size={180} level="M" includeMargin />
-                  : <span role="status">{dailyEntryCodeError || 'Loading daily code…'}</span>}
+          <div className="tv-display__left-column">
+            <section className="tv-advertisement" aria-label="San Isidro College advertisements">
+              <div className="tv-advertisement__image">
+                <video
+                  key={advertisementIndex}
+                  ref={attachAdvertisementVideo}
+                  src={ADVERTISEMENT_VIDEO_SOURCES[advertisementIndex]}
+                  poster={displayAdvertisement[0]?.image}
+                  autoPlay
+                  playsInline
+                  preload="auto"
+                  aria-label="San Isidro College advertisement"
+                  onEnded={() => advanceAdvertisement(advertisementIndex)}
+                  onError={() => advanceAdvertisement(advertisementIndex)}
+                />
               </div>
-              <div className="tv-qr-card__copy">
-                <span>SCAN TO START QUEUE ENTRY</span>
-                <p>Or enter today's six-character code in the student app:</p>
-                {dailyEntryCode && (
-                  <code className="tv-qr-card__manual-code">{dailyEntryCode}</code>
-                )}
+              <div className="tv-advertisement__shade" />
+              {advertisementPlaybackBlocked && (
+                <button
+                  className="tv-advertisement__play-control"
+                  type="button"
+                  onClick={() => attemptAdvertisementPlayback(true)}
+                >
+                  Enable advertisement audio
+                </button>
+              )}
+            </section>
+
+            <footer className="tv-display__queue-footer" aria-label="Queue entry and latest queue number">
+              <aside className="tv-qr-card" aria-label="QueueMate daily queue-entry code">
+                <div className="tv-qr-card__code">
+                  {dailyEntryCode
+                    ? <QRCodeSVG value={dailyEntryCode} size={180} level="M" marginSize={2} />
+                    : <span role="status">{dailyEntryCodeError || 'Loading daily code…'}</span>}
+                </div>
+                <div className="tv-qr-card__copy">
+                  <span>SCAN TO START QUEUE ENTRY</span>
+                  <p>Or enter today's six-character code in the student app:</p>
+                  {dailyEntryCode && (
+                    <code className="tv-qr-card__manual-code">{dailyEntryCode}</code>
+                  )}
+                </div>
+              </aside>
+              <div className="tv-advertisement__latest">
+                <span>LATEST QUEUE NUMBER</span>
+                <strong>{queue?.latestIssuedQueueNumber ?? '—'}</strong>
               </div>
-            </aside>
-            {displayAdvertisement.length > 1 && (
-              <div className="tv-advertisement__pagination" aria-label="Advertisement slides">
-                {displayAdvertisement.map((slide, index) => (
-                  <span
-                    className={index === advertisementIndex ? 'is-active' : ''}
-                    key={slide.title}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
+            </footer>
+          </div>
 
           <section className="tv-queue-column" aria-label="Cashier windows and serving tickets">
             <header className="tv-queue-column__heading">
