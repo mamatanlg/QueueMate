@@ -900,6 +900,14 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
     [1, 2, 3],
   )
 
+  const nextWaitingTicket = database.tickets.find(({ queue_number }) => queue_number === 6)
+  const nextCalledEventsBeforeDone = events.filter(({ event, payload }) => (
+    event === 'ticket:called' && payload.ticketId === nextWaitingTicket.id
+  )).length
+  const nextCalledNotificationsBeforeDone = database.notifications.filter(({
+    ticket_id,
+    alert_type,
+  }) => ticket_id === nextWaitingTicket.id && alert_type === 'called').length
   const completed = await requestJson(origin, '/api/v1/cashier/current/complete', {
     method: 'POST',
     token,
@@ -907,10 +915,17 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   assert.equal(completed.status, 200)
   assert.equal(completed.body.status, 'completed')
   assert.equal(database.tickets.find(({ queue_number }) => queue_number === 4).status, 'completed')
-  assert.equal(database.tickets.find(({ queue_number }) => queue_number === 6).status, 'waiting')
+  assert.equal(nextWaitingTicket.status, 'waiting')
   assert.equal(database.callHistory.filter(({ ticketId }) => (
-    ticketId === database.tickets.find(({ queue_number }) => queue_number === 6).id
+    ticketId === nextWaitingTicket.id
   )).length, 0)
+  assert.equal(events.filter(({ event, payload }) => (
+    event === 'ticket:called' && payload.ticketId === nextWaitingTicket.id
+  )).length, nextCalledEventsBeforeDone)
+  assert.equal(database.notifications.filter(({ ticket_id, alert_type }) => (
+    ticket_id === nextWaitingTicket.id && alert_type === 'called'
+  )).length, nextCalledNotificationsBeforeDone)
+  assert.equal(events.at(-1).event, 'ticket:completed')
   const finishedCallRetry = await requestJson(origin, '/api/v1/cashier/current/call', {
     method: 'POST',
     token,
@@ -954,12 +969,26 @@ test('cashier HTTP queue operations call the oldest ticket, alert by live positi
   })
   assert.equal(nextForSkip.status, 200)
   assert.equal(nextForSkip.body.ticketNumber, '006')
+  assert.equal(nextForSkip.body.status, 'serving')
+  assert.equal(nextForSkip.body.callAttempt, 1)
   const earlySkip = await requestJson(origin, '/api/v1/cashier/current/skip', {
     method: 'POST',
     token,
   })
   assert.equal(earlySkip.status, 409)
   assert.equal(skipTarget.status, 'serving')
+  assert.equal(database.callHistory.filter(({ ticketId }) => ticketId === skipTarget.id).length, 1)
+  assert.equal(database.notifications.filter(({ ticket_id, alert_type }) => (
+    ticket_id === skipTarget.id && alert_type === 'called'
+  )).length, 1)
+  assert.equal(events.filter(({ event, payload }) => (
+    event === 'ticket:called' && payload.ticketId === skipTarget.id
+  )).length, 1)
+  assert.equal(events.some(({ event, payload }) => (
+    event === 'notification:created'
+    && payload.ticketNumber === '006'
+    && payload.alertType === 'called'
+  )), true)
   const skipCallKey = randomUUID()
   for (const expectedAttempt of [2, 3]) {
     const repeatedCall = await requestJson(origin, '/api/v1/cashier/current/call', {

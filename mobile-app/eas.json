@@ -8,6 +8,9 @@
     "preview": {
       "node": "24.22.1",
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://queuemate-rjal.onrender.com/api/v1"
+      },
       "android": {
         "buildType": "apk"
       }

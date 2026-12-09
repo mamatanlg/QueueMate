@@ -1,39 +1,55 @@
-{
-  "expo": {
-    "name": "QueueMate",
-    "slug": "queuemate",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "ios": {
-      "supportsTablet": true
-    },
-    "android": {
-      "package": "com.mamatanlg.queuemate",
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      }
-    },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    },
-    "plugins": [
-      "expo-audio",
-      [
-        "expo-notifications",
-        {
-          "sounds": [
-            "./assets/near-turn.wav",
-            "./assets/called.wav"
-          ]
-        }
-      ],
-      "expo-asset",
-      "expo-secure-store"
-    ]
-  }
+﻿{
+    "expo":  {
+                 "name":  "QueueMate",
+                 "slug":  "queuemate",
+                 "version":  "1.0.0",
+                 "orientation":  "portrait",
+                 "icon":  "./assets/icon.png",
+                 "userInterfaceStyle":  "light",
+                 "ios":  {
+                             "supportsTablet":  true
+                         },
+                 "android":  {
+                                 "package":  "com.mamatanlg.queuemate",
+                                 "adaptiveIcon":  {
+                                                      "backgroundColor":  "#193CCB",
+                                                      "foregroundImage":  "./assets/android-icon-foreground.png",
+                                                      "backgroundImage":  "./assets/android-icon-background.png",
+                                                      "monochromeImage":  "./assets/android-icon-monochrome.png"
+                                                  },
+                                 "googleServicesFile":  "./google-services.json"
+                             },
+                 "web":  {
+                             "favicon":  "./assets/favicon.png"
+                         },
+                 "plugins":  [
+                                 "expo-audio",
+                                 [
+                                     "expo-notifications",
+                                     {
+                                         "sounds":  [
+                                                        "./assets/near_turn.wav",
+                                                        "./assets/called.wav"
+                                                    ]
+                                     }
+                                 ],
+                                 "expo-asset",
+                                 "expo-secure-store",
+                                 [
+                                     "expo-splash-screen",
+                                     {
+                                         "image":  "./assets/splash-icon.png",
+                                         "imageWidth":  200,
+                                         "resizeMode":  "contain",
+                                         "backgroundColor":  "#193CCB"
+                                     }
+                                 ]
+                             ],
+                 "extra":  {
+                               "eas":  {
+                                           "projectId":  "25a24dcf-21a4-4d6d-a0d6-7c61e25ce1ab"
+                                       }
+                           },
+                 "owner":  "tep0ts-team"
+             }
 }

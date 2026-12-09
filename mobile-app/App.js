@@ -19,7 +19,7 @@ import * as Haptics from 'expo-haptics'
 import * as Notifications from 'expo-notifications'
 import * as SecureStore from 'expo-secure-store'
 import { io } from 'socket.io-client'
-import nearTurnSound from './assets/near-turn.wav'
+import nearTurnSound from './assets/near_turn.wav'
 import calledSound from './assets/called.wav'
 import {
   QUEUE_ENTRY_CODE_LENGTH,
@@ -47,7 +47,7 @@ const notificationChannels = [
   {
     id: 'queuemate-near-turn-v1',
     name: 'QueueMate - Turn approaching',
-    sound: 'near-turn.wav',
+    sound: 'near_turn.wav',
     vibrationPattern: [0, 320, 140, 320],
   },
   {
