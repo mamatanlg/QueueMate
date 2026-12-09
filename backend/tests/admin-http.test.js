@@ -147,6 +147,9 @@ class AdminHttpDatabase {
     if (sql.includes('FROM notification_push_deliveries')) {
       return {
         rows: [{
+          pending_notification_count: 0,
+          pending_delivery_count: 0,
+          accepted_awaiting_receipt_count: 0,
           delivered_last_24_hours: 0,
           failed_last_24_hours: 0,
           last_delivered_at: null,

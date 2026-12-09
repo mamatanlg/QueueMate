@@ -83,7 +83,14 @@ function SystemHealthPage({
               <span>PUSH NOTIFICATIONS</span>
               <HealthStatus status={health.pushNotifications.status} />
               <small>
-                Delivered / failed in 24h: {health.pushNotifications.deliveredLast24Hours}
+                Queued notifications / pending deliveries / accepted, awaiting receipt:{' '}
+                {health.pushNotifications.pendingNotificationCount ?? 0}
+                {' / '}{health.pushNotifications.pendingDeliveryCount ?? 0}
+                {' / '}{health.pushNotifications.acceptedAwaitingReceiptCount ?? 0}
+              </small>
+              <small>
+                Receipt-confirmed delivered / failed in 24h:{' '}
+                {health.pushNotifications.deliveredLast24Hours}
                 {' / '}{health.pushNotifications.failedLast24Hours}
               </small>
               <small>

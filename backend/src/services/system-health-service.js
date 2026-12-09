@@ -6,9 +6,19 @@ function isRecent(timestamp, now, maxAgeMs = 90 * 1000) {
   return Number.isFinite(parsed) && age >= 0 && age <= maxAgeMs
 }
 
-function pushServiceStatus({ heartbeat, delivered, failed, now }) {
+function pushServiceStatus({
+  heartbeat,
+  pendingNotifications,
+  pendingDeliveries,
+  acceptedAwaitingReceipt,
+  delivered,
+  failed,
+  now,
+}) {
   if (!isRecent(heartbeat, now)) return 'unavailable'
   if (failed > 0) return 'degraded'
+  if (pendingNotifications > 0 || pendingDeliveries > 0) return 'pending'
+  if (acceptedAwaitingReceipt > 0) return 'processing'
   if (delivered === 0) return 'idle'
   return 'operational'
 }
@@ -170,6 +180,24 @@ export async function getSystemHealth({ database, now = Date.now() }) {
       ),
       database.query(`
         SELECT
+          (
+            SELECT COUNT(*)::integer
+            FROM notifications notification
+            WHERE notification.delivery_status = 'pending'
+              AND EXISTS (
+                SELECT 1
+                FROM ticket_push_subscriptions subscription
+                WHERE subscription.ticket_id = notification.ticket_id
+                  AND subscription.is_active = true
+              )
+          ) AS pending_notification_count,
+          COUNT(*) FILTER (
+            WHERE delivery_status IN ('pending', 'sending')
+          )::integer AS pending_delivery_count,
+          COUNT(*) FILTER (
+            WHERE delivery_status = 'accepted'
+              AND receipt_checked_at IS NULL
+          )::integer AS accepted_awaiting_receipt_count,
           COUNT(*) FILTER (
             WHERE delivery_status = 'delivered'
               AND updated_at >= NOW() - INTERVAL '24 hours'
@@ -200,6 +228,9 @@ export async function getSystemHealth({ database, now = Date.now() }) {
   const push = pushResult[0]
   const pushStatus = pushServiceStatus({
     heartbeat: heartbeats.push_worker,
+    pendingNotifications: push.pending_notification_count,
+    pendingDeliveries: push.pending_delivery_count,
+    acceptedAwaitingReceipt: push.accepted_awaiting_receipt_count,
     delivered: push.delivered_last_24_hours,
     failed: push.failed_last_24_hours,
     now,
@@ -245,6 +276,9 @@ export async function getSystemHealth({ database, now = Date.now() }) {
     cashierWindows: operation.windows,
     pushNotifications: {
       status: pushStatus,
+      pendingNotificationCount: push.pending_notification_count,
+      pendingDeliveryCount: push.pending_delivery_count,
+      acceptedAwaitingReceiptCount: push.accepted_awaiting_receipt_count,
       lastDeliveredAt: push.last_delivered_at,
       deliveredLast24Hours: push.delivered_last_24_hours,
       failedLast24Hours: push.failed_last_24_hours,

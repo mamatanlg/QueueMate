@@ -43,6 +43,9 @@ function healthDatabase({
       if (sql.includes('FROM notification_push_deliveries')) {
         return {
           rows: [{
+            pending_notification_count: 0,
+            pending_delivery_count: 0,
+            accepted_awaiting_receipt_count: 0,
             delivered_last_24_hours: 0,
             failed_last_24_hours: 0,
             last_delivered_at: null,
@@ -81,6 +84,86 @@ test('health reports an idle push worker as healthy when it is recently alive', 
   assert.deepEqual(health.cashierWindows, [
     { windowNumber: 1, status: 'available', serving: true },
   ])
+  assert.equal(health.pushNotifications.pendingNotificationCount, 0)
+  assert.equal(health.pushNotifications.pendingDeliveryCount, 0)
+  assert.equal(health.pushNotifications.acceptedAwaitingReceiptCount, 0)
+})
+
+test('health reports queued and sending push work as pending', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+  const database = healthDatabase({
+    heartbeats: [
+      { component: 'push_worker', last_seen_at: new Date(now - 1000).toISOString() },
+    ],
+    push: {
+      pending_notification_count: 2,
+      pending_delivery_count: 1,
+    },
+  })
+
+  const health = await getSystemHealth({ database, now })
+
+  assert.equal(health.pushNotifications.status, 'pending')
+  assert.equal(health.pushNotifications.pendingNotificationCount, 2)
+  assert.equal(health.pushNotifications.pendingDeliveryCount, 1)
+  assert.equal(health.pushNotifications.acceptedAwaitingReceiptCount, 0)
+})
+
+test('health reports Expo-accepted deliveries awaiting receipts as processing', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+  const database = healthDatabase({
+    heartbeats: [
+      { component: 'push_worker', last_seen_at: new Date(now - 1000).toISOString() },
+    ],
+    push: {
+      accepted_awaiting_receipt_count: 1,
+    },
+  })
+
+  const health = await getSystemHealth({ database, now })
+
+  assert.equal(health.pushNotifications.status, 'processing')
+  assert.equal(health.pushNotifications.acceptedAwaitingReceiptCount, 1)
+  assert.equal(health.pushNotifications.deliveredLast24Hours, 0)
+  assert.equal(health.pushNotifications.lastDeliveredAt, null)
+})
+
+test('health reports receipt-confirmed deliveries as operational', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+  const database = healthDatabase({
+    heartbeats: [
+      { component: 'push_worker', last_seen_at: new Date(now - 1000).toISOString() },
+    ],
+    push: {
+      delivered_last_24_hours: 1,
+      last_delivered_at: new Date(now - 1000).toISOString(),
+    },
+  })
+
+  const health = await getSystemHealth({ database, now })
+
+  assert.equal(health.pushNotifications.status, 'operational')
+  assert.equal(health.pushNotifications.deliveredLast24Hours, 1)
+  assert.equal(health.pushNotifications.acceptedAwaitingReceiptCount, 0)
+})
+
+test('health reports failed receipts as degraded separately from accepted deliveries', async () => {
+  const now = Date.parse('2026-11-13T01:00:00.000Z')
+  const database = healthDatabase({
+    heartbeats: [
+      { component: 'push_worker', last_seen_at: new Date(now - 1000).toISOString() },
+    ],
+    push: {
+      accepted_awaiting_receipt_count: 2,
+      failed_last_24_hours: 1,
+    },
+  })
+
+  const health = await getSystemHealth({ database, now })
+
+  assert.equal(health.pushNotifications.status, 'degraded')
+  assert.equal(health.pushNotifications.acceptedAwaitingReceiptCount, 2)
+  assert.equal(health.pushNotifications.failedLast24Hours, 1)
 })
 
 test('health treats stale and future heartbeats as unavailable', async () => {
